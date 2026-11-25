@@ -24,9 +24,52 @@ import { Card, CategoryChip } from '@/components/ds';
 import { accountStripeHex } from '@/pages/transactions/txAccountColor';
 import { TransactionPropertiesDrawer } from '@/pages/transactions/TransactionPropertiesDrawer';
 import { DescriptionSearchLink } from '@/pages/transactions/DescriptionSearchLink';
-import { ColumnFilterPopover } from '@/pages/transactions/ColumnFilterPopover';
+import { ColumnFilterPopover, type SortDirection } from '@/pages/transactions/ColumnFilterPopover';
 
 type RangeMode = 'all' | 'ytd' | 'month';
+type SortKey = 'date' | 'description' | 'account' | 'category' | 'group' | 'amount';
+
+const DEFAULT_SORT: { key: SortKey; dir: SortDirection } = { key: 'amount', dir: 'desc' };
+
+/** Compare two nullable strings; blanks always sort last regardless of direction. */
+function cmpText(a: string | null | undefined, b: string | null | undefined, dir: SortDirection): number {
+  const aa = (a ?? '').trim();
+  const bb = (b ?? '').trim();
+  if (!aa && !bb) return 0;
+  if (!aa) return 1;
+  if (!bb) return -1;
+  const c = aa.localeCompare(bb, undefined, { sensitivity: 'base', numeric: true });
+  return dir === 'asc' ? c : -c;
+}
+
+function compareTx(a: ReportShellTransaction, b: ReportShellTransaction, key: SortKey, dir: SortDirection): number {
+  const sign = dir === 'asc' ? 1 : -1;
+  let c = 0;
+  switch (key) {
+    case 'date':
+      c = sign * (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+      break;
+    case 'amount':
+      c = sign * (a.amount - b.amount);
+      break;
+    case 'description':
+      c = cmpText(a.description, b.description, dir);
+      break;
+    case 'account':
+      c = cmpText(a.account_name, b.account_name, dir);
+      break;
+    case 'category':
+      c = cmpText(a.category_id ? a.category_name : null, b.category_id ? b.category_name : null, dir);
+      break;
+    case 'group':
+      c = cmpText(a.category_group, b.category_group, dir);
+      break;
+  }
+  if (c !== 0) return c;
+  // Stable tiebreakers: newest first, then largest amount.
+  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  return b.amount - a.amount;
+}
 
 const MONTH_LABELS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -58,6 +101,14 @@ export function BudgetReportTransactionsPage() {
   const [amtMinInput, setAmtMinInput] = useState('');
   const [amtMaxInput, setAmtMaxInput] = useState('');
   const [detailTxnId, setDetailTxnId] = useState<string | null>(null);
+  const [sort, setSort] = useState(DEFAULT_SORT);
+
+  const sortProps = (key: SortKey, ascLabel: string, descLabel: string) => ({
+    direction: sort.key === key ? sort.dir : null,
+    onChange: (dir: SortDirection) => setSort({ key, dir }),
+    ascLabel,
+    descLabel,
+  });
 
   const schemeQ = useQuery({
     queryKey: defaultSchemeQueryKey(household?.id),
@@ -165,8 +216,8 @@ export function BudgetReportTransactionsPage() {
       list = list.filter((t) => Math.abs(t.amount) <= amtMax);
     }
 
-    return [...list].sort((a, b) => b.amount - a.amount);
-  }, [txQ.data, search, categoryId, groupKey, accountFilter, amtMin, amtMax]);
+    return [...list].sort((a, b) => compareTx(a, b, sort.key, sort.dir));
+  }, [txQ.data, search, categoryId, groupKey, accountFilter, amtMin, amtMax, sort]);
 
   const subtotal = useMemo(
     () => filteredSorted.reduce((acc, t) => acc + t.amount, 0),
@@ -231,7 +282,7 @@ export function BudgetReportTransactionsPage() {
       <div className="mb-3 flex items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-gray-600">
-            Click the funnel icon in any column header to filter. Sorted by largest amount first.
+            Click a column name to sort, or the funnel icon for sort and filter options.
             {activeFilterCount > 0 && (
               <span className="ml-2 inline-flex items-center rounded-full bg-navy-100 px-2 py-0.5 text-[10px] font-bold text-navy-800">
                 Filtered
@@ -298,7 +349,7 @@ export function BudgetReportTransactionsPage() {
                 <tr>
                   {/* Date */}
                   <th className="whitespace-nowrap px-2 py-2 text-left text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Date" active={rangeMode !== 'all'}>
+                    <ColumnFilterPopover label="Date" sort={sortProps('date', 'Oldest first', 'Newest first')} active={rangeMode !== 'all'}>
                       <div className="w-[260px] space-y-2">
                         <div className="text-label uppercase text-gray-500">Range</div>
                         <div className="grid grid-cols-3 gap-1">
@@ -366,7 +417,7 @@ export function BudgetReportTransactionsPage() {
 
                   {/* Description */}
                   <th className="whitespace-nowrap px-2 py-2 text-left text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Description" active={!!search.trim()}>
+                    <ColumnFilterPopover label="Description" sort={sortProps('description', 'A → Z', 'Z → A')} active={!!search.trim()}>
                       <input
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
@@ -378,7 +429,7 @@ export function BudgetReportTransactionsPage() {
 
                   {/* Account */}
                   <th className="whitespace-nowrap px-2 py-2 text-left text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Account" active={accountFilter.length > 0} count={accountFilter.length}>
+                    <ColumnFilterPopover label="Account" sort={sortProps('account', 'A → Z', 'Z → A')} active={accountFilter.length > 0} count={accountFilter.length}>
                       <div className="max-h-[220px] w-[220px] space-y-0.5 overflow-y-auto">
                         {accountOptions.map((a) => (
                           <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-navy-50">
@@ -398,7 +449,7 @@ export function BudgetReportTransactionsPage() {
 
                   {/* Category */}
                   <th className="whitespace-nowrap px-2 py-2 text-left text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Category" active={!!categoryId} count={categoryId ? 1 : undefined}>
+                    <ColumnFilterPopover label="Category" sort={sortProps('category', 'A → Z', 'Z → A')} active={!!categoryId} count={categoryId ? 1 : undefined}>
                       <div className="max-h-[260px] w-[260px] space-y-0.5 overflow-y-auto">
                         <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-navy-50">
                           <input
@@ -428,7 +479,7 @@ export function BudgetReportTransactionsPage() {
 
                   {/* Group */}
                   <th className="whitespace-nowrap px-2 py-2 text-left text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Group" active={!!groupKey} count={groupKey ? 1 : undefined}>
+                    <ColumnFilterPopover label="Group" sort={sortProps('group', 'A → Z', 'Z → A')} active={!!groupKey} count={groupKey ? 1 : undefined}>
                       <div className="max-h-[260px] w-[220px] space-y-0.5 overflow-y-auto">
                         <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-navy-50">
                           <input
@@ -458,7 +509,7 @@ export function BudgetReportTransactionsPage() {
 
                   {/* Amount */}
                   <th className="whitespace-nowrap px-2 py-2 text-right text-label uppercase text-gray-600">
-                    <ColumnFilterPopover label="Amount" align="right" active={amtMin != null || amtMax != null}>
+                    <ColumnFilterPopover label="Amount" align="right" sort={sortProps('amount', 'Smallest first', 'Largest first')} active={amtMin != null || amtMax != null}>
                       <div className="w-[240px] space-y-2">
                         <div className="text-label uppercase text-gray-500">Amount range (absolute value)</div>
                         <div className="grid grid-cols-2 gap-2">

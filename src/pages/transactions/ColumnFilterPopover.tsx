@@ -7,10 +7,23 @@ interface Props {
   count?: number;
   /** Anchor the popover panel to the left or right edge of the header. */
   align?: 'left' | 'right';
-  children: ReactNode;
+  /** Optional sort controls shown at the top of the popover. */
+  sort?: ColumnSortConfig;
+  children?: ReactNode;
 }
 
-export function ColumnFilterPopover({ label, active = false, count, align = 'left', children }: Props) {
+export type SortDirection = 'asc' | 'desc';
+
+export interface ColumnSortConfig {
+  /** Current direction for this column, or null when another column is sorted. */
+  direction: SortDirection | null;
+  onChange: (direction: SortDirection) => void;
+  /** Option labels, e.g. "Oldest first" / "Newest first". */
+  ascLabel?: string;
+  descLabel?: string;
+}
+
+export function ColumnFilterPopover({ label, active = false, count, align = 'left', sort, children }: Props) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -58,12 +71,28 @@ export function ColumnFilterPopover({ label, active = false, count, align = 'lef
 
   return (
     <div ref={wrapRef} className="group relative inline-flex items-center gap-1">
-      <span>{label}</span>
+      {sort ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            sort.onChange(sort.direction === 'asc' ? 'desc' : 'asc');
+          }}
+          title={`Sort by ${label}`}
+          className="inline-flex items-center uppercase hover:text-navy-800"
+        >
+          {label}
+          {sort.direction === 'asc' && <span className="ml-1 text-navy-700">↑</span>}
+          {sort.direction === 'desc' && <span className="ml-1 text-navy-700">↓</span>}
+        </button>
+      ) : (
+        <span>{label}</span>
+      )}
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
-        title={`Filter by ${label}`}
-        aria-label={`Filter by ${label}`}
+        title={sort ? `Sort & filter by ${label}` : `Filter by ${label}`}
+        aria-label={sort ? `Sort & filter by ${label}` : `Filter by ${label}`}
         aria-expanded={open}
         className={
           'rounded p-0.5 transition-colors ' +
@@ -92,6 +121,28 @@ export function ColumnFilterPopover({ label, active = false, count, align = 'lef
           }}
           className="min-w-[220px] rounded-lg border border-navy-100 bg-white p-2 text-left text-sm normal-case tracking-normal text-navy-900 shadow-lg"
         >
+          {sort && (
+            <div className={children ? 'mb-2 border-b border-navy-100 pb-2' : ''}>
+              <div className="mb-1 text-label uppercase text-gray-500">Sort</div>
+              <div className="grid grid-cols-2 gap-1">
+                {(['asc', 'desc'] as const).map((dir) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    onClick={() => sort.onChange(dir)}
+                    className={
+                      'whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold ' +
+                      (sort.direction === dir
+                        ? 'bg-navy-800 text-white'
+                        : 'bg-gray-50 text-navy-700 hover:bg-navy-50')
+                    }
+                  >
+                    {dir === 'asc' ? `↑ ${sort.ascLabel ?? 'Ascending'}` : `↓ ${sort.descLabel ?? 'Descending'}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {children}
         </div>
       )}
