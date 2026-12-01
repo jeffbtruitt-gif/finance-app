@@ -51,8 +51,9 @@ import {
  *
  * Average spend by day-of-month (1–31) over the trailing 6 complete months,
  * split into recurring vs additional (negative bars), overlaid with the
- * projected paychecks for a chosen upcoming month (positive bars) and a
- * projected paychecks (one "Paycheck" series; earner shown in the tooltip). Click any day to see every expense on that day.
+ * projected paychecks for a chosen upcoming month (one positive "Paycheck"
+ * series; the earner is shown in the tooltip). Click any day to see every
+ * expense on that day.
  */
 
 const COLORS = {
