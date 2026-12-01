@@ -68,7 +68,7 @@ export function LiquidityReportPage() {
   const { sensitive, hideIncomeAssets } = usePrivacyUsdFormatters();
 
   const [includeYearly, setIncludeYearly] = useState(true);
-  const [matchMode, setMatchMode] = useState<MatchMode>('exact');
+  const [matchMode, setMatchMode] = useState<MatchMode>('similar');
   const [projOffset, setProjOffset] = useState(0);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
@@ -346,7 +346,7 @@ export function LiquidityReportPage() {
             className="flex gap-1 rounded-full border border-navy-200 bg-white p-0.5"
             title="Exact: same description and amount. Similar: same category, amount within 10%."
           >
-            {(['exact', 'similar'] as MatchMode[]).map((m) => (
+            {(['similar', 'exact'] as MatchMode[]).map((m) => (
               <button
                 key={m}
                 type="button"

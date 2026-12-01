@@ -29,9 +29,9 @@ export const RECURRING_DAY_TOLERANCE = 2;
 export const SIMILAR_AMOUNT_TOLERANCE = 0.1;
 
 /**
- * exact   — same normalized description AND same amount to the cent (default).
- * similar — same category AND amount within ±10% (catches bills whose
+ * similar — same category AND amount within ±10% (default; catches bills whose
  *           description or amount drifts, e.g. a mortgage after escrow changes).
+ * exact   — same normalized description AND same amount to the cent.
  */
 export type MatchMode = 'exact' | 'similar';
 
