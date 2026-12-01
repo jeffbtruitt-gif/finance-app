@@ -238,6 +238,7 @@ export function LiquidityReportPage() {
     const incomeSeries: Highcharts.SeriesColumnOptions[] = earners.map((e, i) => ({
       type: 'column',
       name: `${e} paycheck`,
+      legendIndex: i,
       color: COLORS.earner[i % COLORS.earner.length],
       stack: 'flow',
       data: monthView.incomeByEarner.get(e)!.map((v) => (v ? v : null)),
@@ -318,23 +319,29 @@ export function LiquidityReportPage() {
       },
       series: [
         ...incomeSeries,
-        {
-          type: 'column',
-          name: 'Recurring spend',
-          color: COLORS.recurring,
-          stack: 'flow',
-          data: model.buckets.map((b) => -b.recurringAvg),
-        },
+        // Highcharts stacks later series closest to the axis (reversedStacks),
+        // so Additional is listed first to keep Recurring hugging the x-axis.
+        // legendIndex keeps Recurring first in the legend.
         {
           type: 'column',
           name: 'Additional spend',
           color: COLORS.additional,
           stack: 'flow',
+          legendIndex: earners.length + 1,
           data: model.buckets.map((b) => -b.additionalAvg),
+        },
+        {
+          type: 'column',
+          name: 'Recurring spend',
+          color: COLORS.recurring,
+          stack: 'flow',
+          legendIndex: earners.length,
+          data: model.buckets.map((b) => -b.recurringAvg),
         },
         {
           type: 'line',
           name: 'Cumulative net',
+          legendIndex: earners.length + 2,
           yAxis: 1,
           color: COLORS.line,
           lineWidth: 2,
@@ -358,7 +365,9 @@ export function LiquidityReportPage() {
         : kindFilter === 'all'
           ? [...incl, ...excl]
           : incl.filter((e) => e.kind === kindFilter);
-    return rows.sort((a, b) => b.date.localeCompare(a.date) || b.amount - a.amount);
+    // Recurring first, then additional, then excluded; largest amount first within each.
+    const rank = (r: DayRow) => (r.excluded ? 2 : r.kind === 'recurring' ? 0 : 1);
+    return rows.sort((a, b) => rank(a) - rank(b) || b.amount - a.amount);
   }, [model, selectedDay, kindFilter]);
   const dayIncludedTotal = dayTxns.filter((t) => !t.excluded).reduce((s, t) => s + t.amount, 0);
   const dayExcludedCount = model && selectedDay != null ? model.excludedRows.filter((e) => e.day === selectedDay).length : 0;
