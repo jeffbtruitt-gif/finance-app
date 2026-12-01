@@ -639,6 +639,20 @@ export type Database = {
         Update: Partial<Database['public']['Tables']['tf_quick_links']['Row']>;
         Relationships: EmptyRelationships;
       };
+      tf_liquidity_exclusions: {
+        Row: {
+          household_id: string;
+          transaction_id: string;
+          created_at: string;
+        };
+        Insert: {
+          household_id: string;
+          transaction_id: string;
+          created_at?: string;
+        };
+        Update: Partial<Database['public']['Tables']['tf_liquidity_exclusions']['Row']>;
+        Relationships: EmptyRelationships;
+      };
       tf_rebalances: {
         Row: {
           id: string;

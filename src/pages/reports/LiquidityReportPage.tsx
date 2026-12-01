@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { fetchLiquidityExclusions, setLiquidityExcluded } from '@/api/liquidityExclusions';
 import { useHousehold } from '@/api/household';
 import {
   defaultSchemeQueryKey,
@@ -33,6 +34,7 @@ import {
   buildDayBuckets,
   cadenceLabel,
   classifyExpenses,
+  isSpendTransaction,
   daysInMonth,
   inferPayStreams,
   ordinal,
@@ -60,7 +62,9 @@ const COLORS = {
   earner: ['#1e7e5a', '#22a39f', '#3a9e6f', '#3884c2'] as string[],
 };
 
-type KindFilter = 'all' | ExpenseKind;
+type KindFilter = 'all' | ExpenseKind | 'excluded';
+
+type DayRow = ClassifiedExpense & { excluded?: boolean };
 
 export function LiquidityReportPage() {
   const household = useHousehold();
@@ -74,6 +78,8 @@ export function LiquidityReportPage() {
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [showPatterns, setShowPatterns] = useState(false);
   const [detailTxnId, setDetailTxnId] = useState<string | null>(null);
+  const [showExcluded, setShowExcluded] = useState(false);
+  const qc = useQueryClient();
 
   const schemeQ = useQuery({
     queryKey: defaultSchemeQueryKey(household?.id),
@@ -117,6 +123,32 @@ export function LiquidityReportPage() {
       }),
   });
 
+  const exclKey = ['liquidity-exclusions', household?.id];
+  const exclQ = useQuery({
+    queryKey: exclKey,
+    enabled: !!household?.id,
+    queryFn: () => fetchLiquidityExclusions(household!.id),
+  });
+  const excludedIds = exclQ.data ?? EMPTY_SET;
+
+  const exclM = useMutation({
+    mutationFn: (v: { ids: string[]; excluded: boolean }) =>
+      setLiquidityExcluded({ household_id: household!.id, transaction_ids: v.ids, excluded: v.excluded }),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: exclKey });
+      const prev = qc.getQueryData<Set<string>>(exclKey);
+      const next = new Set(prev ?? []);
+      for (const id of v.ids) (v.excluded ? next.add(id) : next.delete(id));
+      qc.setQueryData(exclKey, next);
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(exclKey, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: exclKey }),
+  });
+  const toggleExcluded = (id: string, excluded: boolean) => exclM.mutate({ ids: [id], excluded });
+
   const today = todayIso();
   const thisMonth = currentPeriod();
   const projMonth = shiftPeriod(thisMonth, projOffset);
@@ -125,7 +157,28 @@ export function LiquidityReportPage() {
   const model = useMemo(() => {
     if (!txQ.data || months.length === 0) return null;
     const txns = txQ.data;
-    const expenses = classifyExpenses(txns, months, { includeYearly, matchMode });
+    // Excluded outliers are dropped before averaging AND before recurring
+    // detection, so they can't make (or break) a recurring pattern.
+    const included = txns.filter((t) => !excludedIds.has(t.id));
+    const expenses = classifyExpenses(included, months, { includeYearly, matchMode });
+    const windowKeys = new Set(months.map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`));
+    const excludedRows: DayRow[] = txns
+      .filter(
+        (t) =>
+          excludedIds.has(t.id) &&
+          windowKeys.has(t.date.slice(0, 7)) &&
+          isSpendTransaction(t, { includeYearly }),
+      )
+      .map((t) => ({
+        ...t,
+        day: Number(t.date.slice(8, 10)),
+        monthKey: t.date.slice(0, 7),
+        kind: 'additional' as const,
+        monthsMatched: 0,
+        matchKey: '',
+        excluded: true,
+      }))
+      .sort((a, b) => b.amount - a.amount);
     const buckets = buildDayBuckets(expenses, months);
     const patterns = recurringPatterns(expenses);
     const excludedUncategorized = txns.filter(
@@ -139,9 +192,9 @@ export function LiquidityReportPage() {
 
     const totalRec = buckets.reduce((s, b) => s + b.recurringAvg, 0);
     const totalAdd = buckets.reduce((s, b) => s + b.additionalAvg, 0);
-    return { expenses, buckets, patterns, streams, projected, asOf, totalRec, totalAdd, excludedUncategorized };
+    return { expenses, excludedRows, buckets, patterns, streams, projected, asOf, totalRec, totalAdd, excludedUncategorized };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txQ.data, months, includeYearly, matchMode]);
+  }, [txQ.data, months, includeYearly, matchMode, excludedIds]);
 
   const earners = useMemo(() => (model ? [...new Set(model.streams.map((s) => s.earner))] : []), [model]);
 
@@ -295,12 +348,20 @@ export function LiquidityReportPage() {
     };
   }, [model, monthView, earners, selectedDay, hideIncomeAssets, projMonth.month]);
 
-  const dayTxns: ClassifiedExpense[] = useMemo(() => {
+  const dayTxns: DayRow[] = useMemo(() => {
     if (!model || selectedDay == null) return [];
-    return model.expenses
-      .filter((e) => e.day === selectedDay && (kindFilter === 'all' || e.kind === kindFilter))
-      .sort((a, b) => b.date.localeCompare(a.date) || b.amount - a.amount);
+    const excl = model.excludedRows.filter((e) => e.day === selectedDay);
+    const incl = model.expenses.filter((e) => e.day === selectedDay);
+    const rows: DayRow[] =
+      kindFilter === 'excluded'
+        ? excl
+        : kindFilter === 'all'
+          ? [...incl, ...excl]
+          : incl.filter((e) => e.kind === kindFilter);
+    return rows.sort((a, b) => b.date.localeCompare(a.date) || b.amount - a.amount);
   }, [model, selectedDay, kindFilter]);
+  const dayIncludedTotal = dayTxns.filter((t) => !t.excluded).reduce((s, t) => s + t.amount, 0);
+  const dayExcludedCount = model && selectedDay != null ? model.excludedRows.filter((e) => e.day === selectedDay).length : 0;
 
   const upcoming = useMemo(() => {
     if (!model) return [];
@@ -310,8 +371,8 @@ export function LiquidityReportPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model]);
 
-  const loading = schemeQ.isLoading || latestQ.isLoading || txQ.isLoading;
-  const err = schemeQ.error ?? latestQ.error ?? txQ.error;
+  const loading = schemeQ.isLoading || latestQ.isLoading || txQ.isLoading || exclQ.isLoading;
+  const err = schemeQ.error ?? latestQ.error ?? txQ.error ?? exclQ.error;
   const windowLabel =
     months.length > 0 ? `${formatPeriod(months[0], 'short')} – ${formatPeriod(months[months.length - 1], 'short')}` : '';
 
@@ -424,13 +485,14 @@ export function LiquidityReportPage() {
             <Card padded={false}>
               <Card.Header
                 title={`Expenses on the ${ordinal(selectedDay)} · ${windowLabel}`}
-                subtitle={`${dayTxns.length} transaction${dayTxns.length === 1 ? '' : 's'} · total ${fmtUsd(
-                  dayTxns.reduce((s, t) => s + t.amount, 0),
-                  { decimals: 2 },
-                )} across ${model.buckets[selectedDay - 1].monthsWithDay} months`}
+                subtitle={`${dayTxns.length} transaction${dayTxns.length === 1 ? '' : 's'} · ${fmtUsd(dayIncludedTotal, {
+                  decimals: 2,
+                })} counted across ${model.buckets[selectedDay - 1].monthsWithDay} months${
+                  dayExcludedCount ? ` · ${dayExcludedCount} excluded` : ''
+                }. Use Exclude to drop an outlier from the averages.`}
                 action={
                   <div className="flex items-center gap-2">
-                    {(['all', 'recurring', 'additional'] as KindFilter[]).map((k) => (
+                    {(['all', 'recurring', 'additional', 'excluded'] as KindFilter[]).map((k) => (
                       <button
                         key={k}
                         type="button"
@@ -467,13 +529,14 @@ export function LiquidityReportPage() {
                       <th className={`${RT.th} ${RT.thLeft}`}>Category</th>
                       <th className={`${RT.th} ${RT.thLeft}`}>Type</th>
                       <th className={`${RT.th} ${RT.thRight}`}>Amount</th>
+                      <th className={`${RT.th} ${RT.thRight} w-[110px]`}></th>
                     </tr>
                   </thead>
                   <tbody>
                     {dayTxns.map((t) => (
                       <tr
                         key={t.id}
-                        className={`${RT.detailRow} cursor-pointer`}
+                        className={`${RT.detailRow} cursor-pointer ${t.excluded ? 'opacity-50' : ''}`}
                         onClick={() => setDetailTxnId(t.id)}
                       >
                         <td className={`${RT.cellLeft} tabular-nums text-gray-600`}>{formatDate(t.date)}</td>
@@ -491,11 +554,23 @@ export function LiquidityReportPage() {
                         </td>
                         <td className={`${RT.cellLeft} text-gray-700`}>{t.category_name}</td>
                         <td className={RT.cellLeft}>
-                          <Badge tone={t.kind === 'recurring' ? 'navy' : 'gold'}>
-                            {t.kind === 'recurring' ? `Recurring · ${t.monthsMatched}/${WINDOW_MONTHS}` : 'Additional'}
-                          </Badge>
+                          {t.excluded ? (
+                            <Badge tone="outline">Excluded</Badge>
+                          ) : (
+                            <Badge tone={t.kind === 'recurring' ? 'navy' : 'gold'}>
+                              {t.kind === 'recurring' ? `Recurring · ${t.monthsMatched}/${WINDOW_MONTHS}` : 'Additional'}
+                            </Badge>
+                          )}
                         </td>
-                        <td className={`${RT.cellRight} font-semibold`}>{fmtUsd(t.amount, { decimals: 2 })}</td>
+                        <td className={`${RT.cellRight} font-semibold ${t.excluded ? 'line-through' : ''}`}>
+                          {fmtUsd(t.amount, { decimals: 2 })}
+                        </td>
+                        <td className={RT.cellRight}>
+                          <ExcludeButton
+                            excluded={!!t.excluded}
+                            onClick={() => toggleExcluded(t.id, !t.excluded)}
+                          />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -568,6 +643,43 @@ export function LiquidityReportPage() {
             </Card>
           </div>
 
+          {model.excludedRows.length > 0 && (
+            <Card padded={false}>
+              <Card.Header
+                title={`Excluded from averages (${model.excludedRows.length})`}
+                subtitle={`${fmtUsd(model.excludedRows.reduce((s, t) => s + t.amount, 0))} of outliers left out of the ${windowLabel} averages.`}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setShowExcluded((v) => !v)}
+                    className="text-xs font-semibold text-navy-700 hover:text-navy-900"
+                  >
+                    {showExcluded ? 'Hide' : 'Show'}
+                  </button>
+                }
+              />
+              {showExcluded && (
+                <table className={RT.table}>
+                  <tbody>
+                    {model.excludedRows.map((t) => (
+                      <tr key={t.id} className={RT.detailRow}>
+                        <td className={`${RT.cellLeft} tabular-nums text-gray-600`}>{formatDate(t.date)}</td>
+                        <td className={`${RT.cellLeft} max-w-[420px] truncate font-medium text-navy-900`}>
+                          {t.description}
+                        </td>
+                        <td className={`${RT.cellLeft} text-gray-700`}>{t.category_name}</td>
+                        <td className={`${RT.cellRight} font-semibold`}>{fmtUsd(t.amount, { decimals: 2 })}</td>
+                        <td className={`${RT.cellRight} w-[110px]`}>
+                          <ExcludeButton excluded onClick={() => toggleExcluded(t.id, false)} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          )}
+
           <Card padded={false}>
             <Card.Header
               title={`Recurring expenses detected (${model.patterns.length})`}
@@ -636,5 +748,27 @@ export function LiquidityReportPage() {
         schemeId={schemeQ.data ?? null}
       />
     </div>
+  );
+}
+
+const EMPTY_SET: Set<string> = new Set();
+
+function ExcludeButton({ excluded, onClick }: { excluded: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+        excluded
+          ? 'border-navy-300 bg-navy-50 text-navy-800 hover:bg-navy-100'
+          : 'border-gray-200 bg-white text-gray-500 hover:border-neg/40 hover:text-neg'
+      }`}
+      title={excluded ? 'Put back into the averages' : 'Leave this transaction out of the averages'}
+    >
+      {excluded ? 'Include' : 'Exclude'}
+    </button>
   );
 }
