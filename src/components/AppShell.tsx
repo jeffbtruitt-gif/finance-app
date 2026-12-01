@@ -91,6 +91,7 @@ function buildNavItems(year: number): NavItem[] {
       iconId: 'averages',
       group: 'Budget Reports',
     },
+    { to: '/reports/liquidity', label: 'Liquidity', iconId: 'liquidity', group: 'Budget Reports' },
     { to: '/reports/balance-sheet', label: 'BS Report', iconId: 'bsreport', group: 'BS Reports' },
     { to: '/categories', label: 'Categories', iconId: 'categories', group: 'Settings' },
     { to: '/rules', label: 'Manage Rules', iconId: 'managerules', group: 'Settings' },

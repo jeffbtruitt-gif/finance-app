@@ -22,6 +22,7 @@ export type AppShellNavIconId =
   | 'singledetail'
   | 'reporttx'
   | 'averages'
+  | 'liquidity'
   | 'bsreport'
   | 'bills'
   | 'categories'
@@ -172,6 +173,13 @@ export function AppShellNavIcon({
       <svg width={16} height={16} viewBox="0 0 18 18" fill="none" aria-hidden>
         <path d="M3.5 5h11M3.5 9h11M3.5 13h7" stroke={s} strokeWidth={sw} strokeLinecap="round" />
         <path d="M13 11.5l2.5 1.5v-4L13 10.5" stroke={s} strokeWidth={sw} strokeLinejoin="round" />
+      </svg>
+    ),
+    liquidity: (
+      <svg width={16} height={16} viewBox="0 0 18 18" fill="none" aria-hidden>
+        <path d="M2 9h14" stroke={s} strokeWidth={sw} strokeLinecap="round" />
+        <path d="M4.5 9V5M8 9V3.5M11.5 9V6" stroke={s} strokeWidth={sw} strokeLinecap="round" />
+        <path d="M6.25 9v3.5M9.75 9v5M13.25 9v2.5" stroke={s} strokeWidth={sw} strokeLinecap="round" opacity={0.6} />
       </svg>
     ),
     averages: (

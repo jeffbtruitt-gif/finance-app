@@ -120,6 +120,13 @@ export function getPageMeta(pathname: string, period?: Period): PageMeta {
         meta: { title: 'Averages report', description: 'Rolling and historical averages by category.' },
       },
       {
+        pattern: '/reports/liquidity',
+        meta: {
+          title: 'Liquidity',
+          description: 'Average spend by day of month vs. expected paychecks — recurring and additional.',
+        },
+      },
+      {
         pattern: '/reports/balance-sheet',
         meta: {
           title: 'Balance sheet report',
