@@ -52,14 +52,13 @@ import {
  * Average spend by day-of-month (1–31) over the trailing 6 complete months,
  * split into recurring vs additional (negative bars), overlaid with the
  * projected paychecks for a chosen upcoming month (positive bars) and a
- * cumulative net line. Click any day to see every expense on that day.
+ * projected paychecks (one "Paycheck" series; earner shown in the tooltip). Click any day to see every expense on that day.
  */
 
 const COLORS = {
   recurring: CHART.navy700,
   additional: CHART.gold500,
-  line: CHART.navy900,
-  earner: ['#1e7e5a', '#22a39f', '#3a9e6f', '#3884c2'] as string[],
+  paycheck: '#1e7e5a',
 };
 
 type KindFilter = 'all' | ExpenseKind | 'excluded';
@@ -235,14 +234,12 @@ export function LiquidityReportPage() {
     if (!model || !monthView) return null;
     const days = Array.from({ length: 31 }, (_, i) => i + 1);
     const posFmt = (n: number) => (hideIncomeAssets ? '$-' : fmtUsd(n));
-    const incomeSeries: Highcharts.SeriesColumnOptions[] = earners.map((e, i) => ({
-      type: 'column',
-      name: `${e} paycheck`,
-      legendIndex: i,
-      color: COLORS.earner[i % COLORS.earner.length],
-      stack: 'flow',
-      data: monthView.incomeByEarner.get(e)!.map((v) => (v ? v : null)),
-    }));
+    // One "Paycheck" series; who got paid is shown in the tooltip.
+    const paycheckByDay = days.map((d) => {
+      let sum = 0;
+      for (const arr of monthView.incomeByEarner.values()) sum += arr[d - 1];
+      return sum || null;
+    });
     return {
       chart: { height: 420, spacingTop: 16 },
       legend: { enabled: true, align: 'left', verticalAlign: 'top', y: -6 },
@@ -255,27 +252,15 @@ export function LiquidityReportPage() {
             : [],
         plotLines: [{ value: -0.5, width: 0 }],
       },
-      yAxis: [
-        {
-          plotLines: [{ value: 0, color: CHART.navy300, width: 1.5, zIndex: 3 }],
-          labels: {
-            formatter() {
-              const v = Number(this.value);
-              return v > 0 && hideIncomeAssets ? '' : compactUsd(v);
-            },
+      yAxis: {
+        plotLines: [{ value: 0, color: CHART.navy300, width: 1.5, zIndex: 3 }],
+        labels: {
+          formatter() {
+            const v = Number(this.value);
+            return v > 0 && hideIncomeAssets ? '' : compactUsd(v);
           },
         },
-        {
-          opposite: true,
-          gridLineWidth: 0,
-          title: { text: 'Cumulative net', style: { color: CHART.gray, fontSize: '11px' } },
-          labels: {
-            formatter() {
-              return hideIncomeAssets ? '' : compactUsd(Number(this.value));
-            },
-          },
-        },
-      ],
+      },
       tooltip: {
         shared: true,
         formatter() {
@@ -283,14 +268,12 @@ export function LiquidityReportPage() {
           const day = idx + 1;
           const b = model.buckets[idx];
           const rows: Array<{ label: string; value: string; color?: string }> = [];
-          earners.forEach((e, i) => {
+          for (const e of earners) {
             const v = monthView.incomeByEarner.get(e)![idx];
-            if (v) rows.push({ label: `${e} paycheck`, value: posFmt(v), color: COLORS.earner[i % COLORS.earner.length] });
-          });
+            if (v) rows.push({ label: `Paycheck — ${e}`, value: posFmt(v), color: COLORS.paycheck });
+          }
           rows.push({ label: 'Recurring (avg)', value: `−${fmtUsd(b.recurringAvg)}`, color: COLORS.recurring });
           rows.push({ label: 'Additional (avg)', value: `−${fmtUsd(b.additionalAvg)}`, color: COLORS.additional });
-          const cum = monthView.cumulative[idx];
-          if (cum != null) rows.push({ label: 'Cumulative net', value: hideIncomeAssets ? '$-' : fmtUsd(cum) });
           rows.push({ label: 'Months averaged', value: String(b.monthsWithDay) });
           return (
             tipHtml(`${MONTH_NAMES_SHORT[projMonth.month - 1]} ${ordinal(day)}`, rows) +
@@ -318,7 +301,14 @@ export function LiquidityReportPage() {
         },
       },
       series: [
-        ...incomeSeries,
+        {
+          type: 'column',
+          name: 'Paycheck',
+          color: COLORS.paycheck,
+          stack: 'flow',
+          legendIndex: 0,
+          data: paycheckByDay,
+        },
         // Highcharts stacks later series closest to the axis (reversedStacks),
         // so Additional is listed first to keep Recurring hugging the x-axis.
         // legendIndex keeps Recurring first in the legend.
@@ -327,7 +317,7 @@ export function LiquidityReportPage() {
           name: 'Additional spend',
           color: COLORS.additional,
           stack: 'flow',
-          legendIndex: earners.length + 1,
+          legendIndex: 2,
           data: model.buckets.map((b) => -b.additionalAvg),
         },
         {
@@ -335,21 +325,8 @@ export function LiquidityReportPage() {
           name: 'Recurring spend',
           color: COLORS.recurring,
           stack: 'flow',
-          legendIndex: earners.length,
+          legendIndex: 1,
           data: model.buckets.map((b) => -b.recurringAvg),
-        },
-        {
-          type: 'line',
-          name: 'Cumulative net',
-          legendIndex: earners.length + 2,
-          yAxis: 1,
-          color: COLORS.line,
-          lineWidth: 2,
-          dashStyle: 'ShortDash',
-          marker: { enabled: false },
-          step: 'center' as any,
-          data: monthView.cumulative,
-          zIndex: 5,
         },
       ],
     };
