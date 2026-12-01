@@ -72,6 +72,27 @@ export function LiquidityReportPage() {
   const { sensitive, hideIncomeAssets } = usePrivacyUsdFormatters();
 
   const [includeYearly, setIncludeYearly] = useState(true);
+  // 'auto' = the account paychecks land in (checking); [] never stored.
+  const [accountSel, setAccountSelState] = useState<'auto' | 'all' | string[]>(() => {
+    try {
+      const raw = localStorage.getItem(ACCOUNT_SEL_KEY);
+      if (raw) {
+        const v = JSON.parse(raw);
+        if (v === 'all' || (Array.isArray(v) && v.length > 0)) return v;
+      }
+    } catch {
+      /* ignore */
+    }
+    return 'auto';
+  });
+  const setAccountSel = (v: 'all' | string[]) => {
+    setAccountSelState(v);
+    try {
+      localStorage.setItem(ACCOUNT_SEL_KEY, JSON.stringify(v));
+    } catch {
+      /* ignore */
+    }
+  };
   const [matchMode, setMatchMode] = useState<MatchMode>('similar');
   const [projOffset, setProjOffset] = useState(0);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
@@ -154,20 +175,56 @@ export function LiquidityReportPage() {
   const projMonth = shiftPeriod(thisMonth, projOffset);
   const projDim = daysInMonth(projMonth.year, projMonth.month);
 
+  // Accounts present in the data, plus the one paychecks are deposited into.
+  const accountInfo = useMemo(() => {
+    const names = new Map<string, string>();
+    const salaryCount = new Map<string, number>();
+    for (const t of txQ.data ?? []) {
+      if (!names.has(t.account_id)) names.set(t.account_id, t.account_name);
+      if (t.category_name === 'Salary' && t.amount < 0)
+        salaryCount.set(t.account_id, (salaryCount.get(t.account_id) ?? 0) + 1);
+    }
+    const list = [...names.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    let payAccount: string | null = null;
+    let best = 0;
+    for (const [id, n] of salaryCount) if (n > best) [payAccount, best] = [id, n];
+    return { list, names, payAccount };
+  }, [txQ.data]);
+
+  const accountIds: Set<string> | null = useMemo(() => {
+    if (accountSel === 'all') return null;
+    if (accountSel === 'auto') return accountInfo.payAccount ? new Set([accountInfo.payAccount]) : null;
+    const valid = accountSel.filter((id) => accountInfo.names.has(id));
+    return valid.length ? new Set(valid) : null;
+  }, [accountSel, accountInfo]);
+  const cashView = accountIds !== null;
+  const accountLabel = cashView
+    ? [...accountIds!].map((id) => accountInfo.names.get(id) ?? 'Account').join(' + ')
+    : 'all accounts';
+
+  const toggleAccount = (id: string) => {
+    const cur = accountIds ? new Set(accountIds) : new Set<string>();
+    if (cur.has(id)) cur.delete(id);
+    else cur.add(id);
+    setAccountSel(cur.size ? [...cur] : 'all');
+  };
+
   const model = useMemo(() => {
     if (!txQ.data || months.length === 0) return null;
     const txns = txQ.data;
     // Excluded outliers are dropped before averaging AND before recurring
     // detection, so they can't make (or break) a recurring pattern.
     const included = txns.filter((t) => !excludedIds.has(t.id));
-    const expenses = classifyExpenses(included, months, { includeYearly, matchMode });
+    const expenses = classifyExpenses(included, months, { includeYearly, matchMode, accountIds });
     const windowKeys = new Set(months.map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`));
     const excludedRows: DayRow[] = txns
       .filter(
         (t) =>
           excludedIds.has(t.id) &&
           windowKeys.has(t.date.slice(0, 7)) &&
-          isSpendTransaction(t, { includeYearly }),
+          isSpendTransaction(t, { includeYearly, accountIds }),
       )
       .map((t) => ({
         ...t,
@@ -186,7 +243,7 @@ export function LiquidityReportPage() {
     ).length;
 
     const asOf = txns.reduce((mx, t) => (t.date > mx ? t.date : mx), '0000-00-00');
-    const streams = inferPayStreams(txns, asOf);
+    const streams = inferPayStreams(accountIds ? txns.filter((t) => accountIds.has(t.account_id)) : txns, asOf);
     const horizon = periodEndIso(shiftPeriod(thisMonth, 3));
     const projected = projectPaychecks(streams, horizon);
 
@@ -194,7 +251,7 @@ export function LiquidityReportPage() {
     const totalAdd = buckets.reduce((s, b) => s + b.additionalAvg, 0);
     return { expenses, excludedRows, buckets, patterns, streams, projected, asOf, totalRec, totalAdd, excludedUncategorized };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txQ.data, months, includeYearly, matchMode, excludedIds]);
+  }, [txQ.data, months, includeYearly, matchMode, excludedIds, accountIds]);
 
   const earners = useMemo(() => (model ? [...new Set(model.streams.map((s) => s.earner))] : []), [model]);
 
@@ -367,7 +424,7 @@ export function LiquidityReportPage() {
     <div className="display-num space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-gray-600">
-          Average spend by day of month over{' '}
+          Average {cashView ? <>cash out of <span className="font-semibold text-navy-900">{accountLabel}</span></> : 'spend'} by day of month over{' '}
           <span className="font-semibold text-navy-900">{windowLabel}</span> ({WINDOW_MONTHS} complete
           months), against projected paychecks for{' '}
           <span className="font-semibold text-navy-900">{formatPeriod(projMonth)}</span>.
@@ -419,6 +476,54 @@ export function LiquidityReportPage() {
         </div>
       </div>
 
+      {accountInfo.list.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Account</span>
+          <button
+            type="button"
+            onClick={() => setAccountSel('all')}
+            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+              !cashView
+                ? 'border-navy-500 bg-navy-800 text-white'
+                : 'border-navy-200 bg-white text-navy-700 hover:bg-navy-50'
+            }`}
+          >
+            All accounts
+          </button>
+          {accountInfo.list.map((a) => {
+            const on = !!accountIds?.has(a.id);
+            return (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => toggleAccount(a.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                  on
+                    ? 'border-navy-500 bg-navy-800 text-white'
+                    : 'border-navy-200 bg-white text-navy-700 hover:bg-navy-50'
+                }`}
+              >
+                <span
+                  className="inline-block h-2.5 w-1 rounded-full"
+                  style={{ backgroundColor: accountStripeHex(a.id) }}
+                />
+                {a.name}
+                {a.id === accountInfo.payAccount && (
+                  <span className={`text-[10px] font-medium ${on ? 'text-navy-200' : 'text-gray-400'}`}>
+                    · paychecks
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <span className="text-caption text-gray-500">
+            {cashView
+              ? 'Cash out of the selected account(s): every withdrawal counts, including card payments and transfers.'
+              : 'Household spending by purchase date; card payments and transfers are left out to avoid double counting.'}
+          </span>
+        </div>
+      )}
+
       {loading && <StatusPanel kind="loading" message="Loading…" />}
       {!loading && err && (
         <StatusPanel kind="error" message="Couldn't load the liquidity report." detail={(err as Error).message} />
@@ -431,7 +536,7 @@ export function LiquidityReportPage() {
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Kpi
-              label="Avg monthly spend"
+              label={cashView ? 'Avg monthly cash out' : 'Avg monthly spend'}
               value={fmtUsd(model.totalRec + model.totalAdd)}
               subtitle={`${fmtUsd(model.totalRec)} recurring · ${fmtUsd(model.totalAdd)} additional`}
             />
@@ -719,11 +824,20 @@ export function LiquidityReportPage() {
           </Card>
 
           <p className="text-caption text-gray-500">
-            Spending excludes Income and Transfer groups (card payments, Work Expense)
-            {model.excludedUncategorized > 0 &&
-              ` and ${model.excludedUncategorized} uncategorized outflow${model.excludedUncategorized === 1 ? '' : 's'}`}
-            . Card purchases are shown on the purchase date, not the card payment date. Days 29–31 are
-            averaged over only the months that have them.
+            {cashView ? (
+              <>
+                Showing every withdrawal from {accountLabel} (purchases, bills, card payments, transfers out);
+                deposits other than projected paychecks aren't shown.
+              </>
+            ) : (
+              <>
+                Spending excludes Income and Transfer groups (card payments, Work Expense)
+                {model.excludedUncategorized > 0 &&
+                  ` and ${model.excludedUncategorized} uncategorized outflow${model.excludedUncategorized === 1 ? '' : 's'}`}
+                . Card purchases are shown on the purchase date, not the card payment date.
+              </>
+            )}{' '}
+            Days 29–31 are averaged over only the months that have them.
           </p>
         </>
       )}
@@ -739,6 +853,7 @@ export function LiquidityReportPage() {
 }
 
 const EMPTY_SET: Set<string> = new Set();
+const ACCOUNT_SEL_KEY = 'tf:liquidity-accounts:v1';
 
 function ExcludeButton({ excluded, onClick }: { excluded: boolean; onClick: () => void }) {
   return (

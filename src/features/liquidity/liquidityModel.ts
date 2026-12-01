@@ -138,20 +138,36 @@ export function normalizeDescription(desc: string): string {
     .trim();
 }
 
-export function isSpendTransaction(
-  t: ReportShellTransaction,
-  opts: { includeYearly: boolean },
-): boolean {
-  if (!t.category_id || !t.category_group) return false;
-  if (NON_SPEND_GROUPS.has(t.category_group)) return false;
+export interface SpendOptions {
+  includeYearly: boolean;
+  /**
+   * Accounts to look at; null = all accounts (household spending view).
+   * When set, this becomes a CASH-OUT view of those accounts: every outflow
+   * leaving them counts — including card payments, investment / 529
+   * contributions and other Transfer-category or uncategorized withdrawals —
+   * because that is what can overdraw a checking account.
+   */
+  accountIds?: Set<string> | null;
+}
+
+export function isSpendTransaction(t: ReportShellTransaction, opts: SpendOptions): boolean {
+  const cashView = !!opts.accountIds;
+  if (cashView && !opts.accountIds!.has(t.account_id)) return false;
+  if (t.category_group === 'Income') return false;
   if (!opts.includeYearly && t.category_group === 'Yearly') return false;
+  const transferish = !t.category_id || !t.category_group || NON_SPEND_GROUPS.has(t.category_group);
+  if (transferish) {
+    // Spending view: transfers / card payments would double-count card spend.
+    // Cash view: money out is money out; money in (deposits) isn't spend.
+    return cashView && t.amount > 0;
+  }
   return true;
 }
 
 export function classifyExpenses(
   txns: ReportShellTransaction[],
   months: Period[],
-  opts: { includeYearly: boolean; matchMode?: MatchMode },
+  opts: SpendOptions & { matchMode?: MatchMode },
 ): ClassifiedExpense[] {
   const similar = opts.matchMode === 'similar';
   const monthKeys = new Set(months.map(periodKey));
@@ -162,7 +178,7 @@ export function classifyExpenses(
       day: parseIso(t.date).d,
       monthKey: t.date.slice(0, 7),
       matchKey: similar
-        ? `cat:${t.category_id}`
+        ? `cat:${t.category_id ?? 'none'}`
         : `${normalizeDescription(t.description)}|${t.amount.toFixed(2)}`,
     }));
 
