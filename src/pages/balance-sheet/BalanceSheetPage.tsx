@@ -490,7 +490,16 @@ function ValueEditorPanel(props: ValueEditorProps) {
       </div>
 
       <QuickAddValue
+        // Remount when the account or month changes so the fields re-seed
+        // from that month's saved entry (or clear if there isn't one).
+        key={`${item.id}|${targetIso}`}
         period={currentPeriod}
+        existing={itemValues.find((v) => v.as_of_month === targetIso) ?? null}
+        carriedValue={effectiveValue}
+        carriedFromIso={
+          itemValues.filter((v) => v.as_of_month < targetIso).at(-1)?.as_of_month ?? null
+        }
+        hideValues={hideIncomeAssets}
         onSave={async (p, value, notes) => {
           await onSave({
             item_id: item.id,
@@ -552,16 +561,45 @@ function ValueEditorPanel(props: ValueEditorProps) {
   );
 }
 
+/** Plain editable number string, e.g. 12345.6 → "12,345.60". */
+function formatInputValue(n: number): string {
+  return n.toLocaleString('en-US', {
+    minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function QuickAddValue({
   period,
+  existing,
+  carriedValue,
+  carriedFromIso,
+  hideValues,
   onSave,
 }: {
   period: Period;
+  /** The explicit entry for this month, if one has already been saved. */
+  existing: BsValue | null;
+  /** Effective (carried-forward) value at this month, used as a hint only. */
+  carriedValue: number | null;
+  /** Month the carried-forward value comes from. */
+  carriedFromIso: string | null;
+  hideValues: boolean;
   onSave: (p: Period, value: number, notes: string | null) => Promise<void>;
 }) {
-  const [valueStr, setValueStr] = useState('');
-  const [notes, setNotes] = useState('');
+  // Seed from this month's saved entry so it's obvious it has already been
+  // updated. In privacy mode don't put the real number in the field.
+  const seedValue = existing && !hideValues ? formatInputValue(existing.value) : '';
+  const seedNotes = existing?.notes ?? '';
+  const [valueStr, setValueStr] = useState(seedValue);
+  const [notes, setNotes] = useState(seedNotes);
   const [busy, setBusy] = useState(false);
+  const [savedValue, setSavedValue] = useState(seedValue);
+  const [savedNotes, setSavedNotes] = useState(seedNotes);
+
+  const isUpdated = existing != null || savedValue !== '';
+  const dirty = valueStr !== savedValue || notes !== savedNotes;
+  const monthLabel = `${MONTH_NAMES_LONG[period.month - 1]} ${period.year}`;
 
   const submit = async () => {
     const num = Number(valueStr.replace(/[$,\s]/g, ''));
@@ -569,8 +607,12 @@ function QuickAddValue({
     setBusy(true);
     try {
       await onSave(period, num, notes.trim() || null);
-      setValueStr('');
-      setNotes('');
+      // Keep the saved value in the field rather than clearing it.
+      const formatted = formatInputValue(num);
+      setValueStr(formatted);
+      setSavedValue(formatted);
+      setNotes(notes.trim());
+      setSavedNotes(notes.trim());
     } finally {
       setBusy(false);
     }
@@ -578,25 +620,48 @@ function QuickAddValue({
 
   const inputCls =
     'rounded-md border border-gray-300 bg-white px-2 py-1 text-sm focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200';
+  const valuePlaceholder = hideValues
+    ? 'Value'
+    : carriedValue != null
+      ? `Value (carried forward: ${maskUsd(false, carriedValue, true)})`
+      : 'Value';
+
   return (
     <div className="border-t border-navy-100 px-4 py-3">
       <div className="flex items-center justify-between">
         <div className="text-label uppercase tracking-wider text-gray-500">
-          Add / overwrite value
+          {isUpdated ? 'Edit value' : 'Add value'}
         </div>
         <div className="rounded-md bg-navy-50 px-3 py-1 text-sm font-semibold tabular-nums text-navy-800">
-          {MONTH_NAMES_LONG[period.month - 1]} {period.year}
+          {monthLabel}
         </div>
       </div>
-      <p className="mt-1 text-xs text-gray-400">
+
+      {isUpdated ? (
+        <div className="mt-2 flex items-center gap-2 rounded-md border border-pos/30 bg-pos-soft px-3 py-1.5 text-xs font-medium text-pos">
+          <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-pos" />
+          Already updated for {monthLabel}
+          {hideValues && existing ? ' (value hidden)' : ''} — skip, or edit below.
+        </div>
+      ) : (
+        <div className="mt-2 flex items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5 text-xs font-medium text-navy-800">
+          <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-warn" />
+          {carriedFromIso
+            ? `Not updated for ${monthLabel} yet — carried forward from ${shortMonth(carriedFromIso)}.`
+            : `No value entered yet.`}
+        </div>
+      )}
+
+      <p className="mt-1.5 text-xs text-gray-400">
         Use the period selector at the top of the page to change the input month.
       </p>
       <div className="mt-2 grid grid-cols-1 gap-2">
         <input
           value={valueStr}
           onChange={(e) => setValueStr(e.target.value)}
-          placeholder="Value"
-          className={`${inputCls} tabular-nums`}
+          placeholder={valuePlaceholder}
+          inputMode="decimal"
+          className={`${inputCls} tabular-nums ${isUpdated && !dirty ? 'border-pos/50 bg-pos-soft/40' : ''}`}
         />
         <input
           value={notes}
@@ -608,10 +673,10 @@ function QuickAddValue({
           variant="primary"
           size="md"
           onClick={submit}
-          disabled={busy || !valueStr.trim()}
+          disabled={busy || !valueStr.trim() || !dirty}
           className="w-full"
         >
-          Save
+          {isUpdated ? (dirty ? 'Update' : 'Saved') : 'Save'}
         </Button>
       </div>
     </div>
