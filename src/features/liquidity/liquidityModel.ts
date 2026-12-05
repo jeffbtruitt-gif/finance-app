@@ -142,10 +142,10 @@ export interface SpendOptions {
   includeYearly: boolean;
   /**
    * Accounts to look at; null = all accounts (household spending view).
-   * When set, this becomes a CASH-OUT view of those accounts: every outflow
-   * leaving them counts — including card payments, investment / 529
-   * contributions and other Transfer-category or uncategorized withdrawals —
-   * because that is what can overdraw a checking account.
+   * When set, this becomes a cash-out view of those accounts: categorized
+   * spending plus uncategorized withdrawals. Transfer-group activity (card
+   * payments, moves between own accounts, 529 contributions) is always
+   * excluded.
    */
   accountIds?: Set<string> | null;
 }
@@ -153,12 +153,13 @@ export interface SpendOptions {
 export function isSpendTransaction(t: ReportShellTransaction, opts: SpendOptions): boolean {
   const cashView = !!opts.accountIds;
   if (cashView && !opts.accountIds!.has(t.account_id)) return false;
-  if (t.category_group === 'Income') return false;
+  // Income and Transfer groups never count, in any view: moving money between
+  // our own accounts doesn't change our position, and card payments would
+  // double-count the card detail we already have.
+  if (t.category_group && NON_SPEND_GROUPS.has(t.category_group)) return false;
   if (!opts.includeYearly && t.category_group === 'Yearly') return false;
-  const transferish = !t.category_id || !t.category_group || NON_SPEND_GROUPS.has(t.category_group);
-  if (transferish) {
-    // Spending view: transfers / card payments would double-count card spend.
-    // Cash view: money out is money out; money in (deposits) isn't spend.
+  if (!t.category_id || !t.category_group) {
+    // Uncategorized: unknown money out still counts in the cash view.
     return cashView && t.amount > 0;
   }
   return true;

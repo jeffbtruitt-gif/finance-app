@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchLiquidityExclusions, setLiquidityExcluded } from '@/api/liquidityExclusions';
+import { fetchBalanceSheetItems, fetchBalanceSheetValues } from '@/api/balanceSheet';
 import { useHousehold } from '@/api/household';
 import {
   defaultSchemeQueryKey,
@@ -9,6 +10,7 @@ import {
   fetchReportShellTransactions,
 } from '@/api/reports';
 import { useAppPeriod } from '@/lib/appPeriodContext';
+import { bsMonthToPeriod } from '@/features/balance-sheet/effective';
 import {
   comparePeriod,
   currentPeriod,
@@ -61,6 +63,9 @@ const COLORS = {
   additional: CHART.gold500,
   paycheck: '#1e7e5a',
 };
+
+/** Balance-sheet equity groups that count as cash on hand. */
+const CASH_GROUPS = ['Credit Union', 'Savings'];
 
 type KindFilter = 'all' | ExpenseKind | 'excluded';
 
@@ -127,6 +132,38 @@ export function LiquidityReportPage() {
   }, [period, latestQ.data, latestQ.isLoading]);
 
   const months = useMemo(() => (anchor ? windowMonths(anchor) : []), [anchor]);
+
+  // Current cash on hand: latest entered balance for each active Credit Union
+  // and Savings item on the balance sheet (same cache keys as other pages).
+  const bsItemsQ = useQuery({
+    queryKey: ['bs-items', household?.id],
+    enabled: !!household?.id,
+    queryFn: () => fetchBalanceSheetItems(household!.id),
+  });
+  const bsValuesQ = useQuery({
+    queryKey: ['bs-values', household?.id],
+    enabled: !!household?.id,
+    queryFn: () => fetchBalanceSheetValues(household!.id),
+  });
+  const cashBalances = useMemo(() => {
+    if (!bsItemsQ.data || !bsValuesQ.data) return null;
+    const rows = bsItemsQ.data
+      .filter((i) => i.is_active && i.type === 'asset' && i.equity_group && CASH_GROUPS.includes(i.equity_group))
+      .map((i) => {
+        let latest: { as_of_month: string; value: number } | null = null;
+        for (const v of bsValuesQ.data!) {
+          if (v.item_id === i.id && (!latest || v.as_of_month > latest.as_of_month)) latest = v;
+        }
+        return { id: i.id, name: i.name, group: i.equity_group!, value: latest?.value ?? null, asOf: latest?.as_of_month ?? null };
+      })
+      .sort((a, b) => CASH_GROUPS.indexOf(a.group) - CASH_GROUPS.indexOf(b.group) || (b.value ?? 0) - (a.value ?? 0));
+    const total = rows.reduce((s, r) => s + (r.value ?? 0), 0);
+    const groupTotals = CASH_GROUPS.map((g) => ({
+      group: g,
+      total: rows.filter((r) => r.group === g).reduce((s, r) => s + (r.value ?? 0), 0),
+    })).filter((g) => rows.some((r) => r.group === g.group));
+    return { rows, total, groupTotals };
+  }, [bsItemsQ.data, bsValuesQ.data]);
 
   // Pull enough history for both the 6-month window and pay-cadence detection.
   const fetchFrom = anchor ? periodStartIso(shiftPeriod(anchor, -(WINDOW_MONTHS + 2))) : '';
@@ -518,10 +555,49 @@ export function LiquidityReportPage() {
           })}
           <span className="text-caption text-gray-500">
             {cashView
-              ? 'Cash out of the selected account(s): every withdrawal counts, including card payments and transfers.'
+              ? 'Cash out of the selected account(s). Transfers and card payments are left out; card purchases already count.'
               : 'Household spending by purchase date; card payments and transfers are left out to avoid double counting.'}
           </span>
         </div>
+      )}
+
+      {cashBalances && cashBalances.rows.length > 0 && (
+        <Card padded={false}>
+          <Card.Header
+            title="Current balances — credit union & savings"
+            subtitle={`${sensitive(cashBalances.total)} on hand · ${cashBalances.groupTotals
+              .map((g) => `${g.group} ${sensitive(g.total)}`)
+              .join(' · ')}. Latest values entered on the Balance Sheet.`}
+          />
+          <table className={RT.table}>
+            <thead className={RT.head}>
+              <tr>
+                <th className={`${RT.th} ${RT.thLeft}`}>Account</th>
+                <th className={`${RT.th} ${RT.thLeft}`}>Group</th>
+                <th className={`${RT.th} ${RT.thLeft}`}>As of</th>
+                <th className={`${RT.th} ${RT.thRight}`}>Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cashBalances.rows.map((r) => (
+                <tr key={r.id} className={RT.detailRow}>
+                  <td className={`${RT.cellLeft} font-medium text-navy-900`}>{r.name}</td>
+                  <td className={`${RT.cellLeft} text-gray-700`}>{r.group}</td>
+                  <td className={`${RT.cellLeft} tabular-nums text-gray-600`}>
+                    {r.asOf ? formatPeriod(bsMonthToPeriod(r.asOf), 'short') : '—'}
+                  </td>
+                  <td className={RT.cellRight}>{r.value == null ? '—' : sensitive(r.value, { decimals: 2 })}</td>
+                </tr>
+              ))}
+              <tr className={RT.detailRow}>
+                <td className={`${RT.cellLeft} font-semibold text-navy-900`} colSpan={3}>
+                  Total
+                </td>
+                <td className={`${RT.cellRight} font-semibold`}>{sensitive(cashBalances.total, { decimals: 2 })}</td>
+              </tr>
+            </tbody>
+          </table>
+        </Card>
       )}
 
       {loading && <StatusPanel kind="loading" message="Loading…" />}
@@ -826,8 +902,9 @@ export function LiquidityReportPage() {
           <p className="text-caption text-gray-500">
             {cashView ? (
               <>
-                Showing every withdrawal from {accountLabel} (purchases, bills, card payments, transfers out);
-                deposits other than projected paychecks aren't shown.
+                Showing withdrawals from {accountLabel} (purchases, bills, uncategorized outflows). Transfer-group
+                activity (card payments, moves between your own accounts, 529 contributions) is excluded; deposits
+                other than projected paychecks aren't shown.
               </>
             ) : (
               <>
