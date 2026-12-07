@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchLiquidityExclusions, setLiquidityExcluded } from '@/api/liquidityExclusions';
 import { fetchBalanceSheetItems, fetchBalanceSheetValues } from '@/api/balanceSheet';
@@ -32,20 +32,21 @@ import { accountStripeHex } from '@/pages/transactions/txAccountColor';
 import {
   WINDOW_MONTHS,
   RECURRING_MIN_MONTHS,
-  RECURRING_DAY_TOLERANCE,
+  RECURRING_MIN_MONTHS_IF_RECENT,
+  RECENT_MONTHS,
+  RECENT_WEIGHT,
   buildDayBuckets,
   cadenceLabel,
-  classifyExpenses,
+  detectRecurring,
   isSpendTransaction,
   daysInMonth,
   inferPayStreams,
   ordinal,
   projectPaychecks,
-  recurringPatterns,
   windowMonths,
   type ClassifiedExpense,
   type ExpenseKind,
-  type MatchMode,
+  type RecurringSeries,
 } from '@/features/liquidity/liquidityModel';
 
 /**
@@ -98,11 +99,11 @@ export function LiquidityReportPage() {
       /* ignore */
     }
   };
-  const [matchMode, setMatchMode] = useState<MatchMode>('similar');
   const [projOffset, setProjOffset] = useState(0);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
-  const [showPatterns, setShowPatterns] = useState(false);
+  const [showPatterns, setShowPatterns] = useState(true);
+  const [openSeries, setOpenSeries] = useState<string | null>(null);
   const [detailTxnId, setDetailTxnId] = useState<string | null>(null);
   const [showExcluded, setShowExcluded] = useState(false);
   const qc = useQueryClient();
@@ -254,7 +255,7 @@ export function LiquidityReportPage() {
     // Excluded outliers are dropped before averaging AND before recurring
     // detection, so they can't make (or break) a recurring pattern.
     const included = txns.filter((t) => !excludedIds.has(t.id));
-    const expenses = classifyExpenses(included, months, { includeYearly, matchMode, accountIds });
+    const { series, expenses } = detectRecurring(included, months, { includeYearly, accountIds });
     const windowKeys = new Set(months.map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`));
     const excludedRows: DayRow[] = txns
       .filter(
@@ -268,13 +269,11 @@ export function LiquidityReportPage() {
         day: Number(t.date.slice(8, 10)),
         monthKey: t.date.slice(0, 7),
         kind: 'additional' as const,
-        monthsMatched: 0,
-        matchKey: '',
+        seriesKey: '',
         excluded: true,
       }))
       .sort((a, b) => b.amount - a.amount);
-    const buckets = buildDayBuckets(expenses, months);
-    const patterns = recurringPatterns(expenses);
+    const buckets = buildDayBuckets(expenses, series, months);
     const excludedUncategorized = txns.filter(
       (t) => !t.category_id && t.amount > 0 && months.some((m) => t.date.startsWith(`${m.year}-${String(m.month).padStart(2, '0')}`)),
     ).length;
@@ -286,9 +285,9 @@ export function LiquidityReportPage() {
 
     const totalRec = buckets.reduce((s, b) => s + b.recurringAvg, 0);
     const totalAdd = buckets.reduce((s, b) => s + b.additionalAvg, 0);
-    return { expenses, excludedRows, buckets, patterns, streams, projected, asOf, totalRec, totalAdd, excludedUncategorized };
+    return { expenses, excludedRows, buckets, series, streams, projected, asOf, totalRec, totalAdd, excludedUncategorized };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txQ.data, months, includeYearly, matchMode, excludedIds, accountIds]);
+  }, [txQ.data, months, includeYearly, excludedIds, accountIds]);
 
   const earners = useMemo(() => (model ? [...new Set(model.streams.map((s) => s.earner))] : []), [model]);
 
@@ -302,6 +301,10 @@ export function LiquidityReportPage() {
       const d = Number(c.date.slice(8, 10));
       incomeByEarner.get(c.earner)![d - 1] += c.amount;
     }
+    // Recurring bills land on their typical day, pulled in to the last day
+    // of a shorter month (a bill on the 31st still hits in a 30-day month).
+    const recurringByDay: number[] = Array(31).fill(0);
+    for (const s of model.series) recurringByDay[Math.min(s.typicalDay, projDim) - 1] += s.expectedAmount;
     const cumulative: Array<number | null> = [];
     let run = 0;
     let low = { day: 1, value: Infinity };
@@ -313,16 +316,27 @@ export function LiquidityReportPage() {
       const b = model.buckets[d - 1];
       let inc = 0;
       for (const arr of incomeByEarner.values()) inc += arr[d - 1];
-      run += inc - b.recurringAvg - b.additionalAvg;
+      run += inc - recurringByDay[d - 1] - b.additionalAvg;
       cumulative.push(run);
       if (run < low.value) low = { day: d, value: run };
     }
     const income = checks.reduce((s, c) => s + c.amount, 0);
     // Spend for the projected month only counts days that exist in it.
-    const spend = model.buckets
-      .filter((b) => b.day <= projDim)
-      .reduce((s, b) => s + b.recurringAvg + b.additionalAvg, 0);
-    return { checks, incomeByEarner, cumulative, low, income, spend, net: income - spend };
+    const recurringTotal = recurringByDay.reduce((s, v) => s + v, 0);
+    const additionalTotal = model.buckets.filter((b) => b.day <= projDim).reduce((s, b) => s + b.additionalAvg, 0);
+    const spend = recurringTotal + additionalTotal;
+    return {
+      checks,
+      incomeByEarner,
+      recurringByDay,
+      recurringTotal,
+      additionalTotal,
+      cumulative,
+      low,
+      income,
+      spend,
+      net: income - spend,
+    };
   }, [model, earners, projMonth.year, projMonth.month, projDim]);
 
   const chartOptions = useMemo<Highcharts.Options | null>(() => {
@@ -367,8 +381,13 @@ export function LiquidityReportPage() {
             const v = monthView.incomeByEarner.get(e)![idx];
             if (v) rows.push({ label: `Paycheck — ${e}`, value: posFmt(v), color: COLORS.paycheck });
           }
-          rows.push({ label: 'Recurring (avg)', value: `−${fmtUsd(b.recurringAvg)}`, color: COLORS.recurring });
-          rows.push({ label: 'Additional (avg)', value: `−${fmtUsd(b.additionalAvg)}`, color: COLORS.additional });
+          const bills = model.series.filter((s) => Math.min(s.typicalDay, projDim) === day);
+          rows.push({
+            label: bills.length ? `Recurring (${bills.map((s) => s.label).join(', ')})` : 'Recurring (expected)',
+            value: `−${fmtUsd(monthView.recurringByDay[idx])}`,
+            color: COLORS.recurring,
+          });
+          rows.push({ label: 'Additional (weighted avg)', value: `−${fmtUsd(b.additionalAvg)}`, color: COLORS.additional });
           rows.push({ label: 'Months averaged', value: String(b.monthsWithDay) });
           return (
             tipHtml(`${MONTH_NAMES_SHORT[projMonth.month - 1]} ${ordinal(day)}`, rows) +
@@ -421,11 +440,11 @@ export function LiquidityReportPage() {
           color: COLORS.recurring,
           stack: 'flow',
           legendIndex: 1,
-          data: model.buckets.map((b) => -b.recurringAvg),
+          data: monthView.recurringByDay.map((v, i) => (i < projDim ? -v : null)),
         },
       ],
     };
-  }, [model, monthView, earners, selectedDay, hideIncomeAssets, projMonth.month]);
+  }, [model, monthView, earners, selectedDay, hideIncomeAssets, projMonth.month, projDim]);
 
   const dayTxns: DayRow[] = useMemo(() => {
     if (!model || selectedDay == null) return [];
@@ -452,6 +471,11 @@ export function LiquidityReportPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model]);
 
+  const seriesByKey = useMemo(
+    () => new Map<string, RecurringSeries>((model?.series ?? []).map((s) => [s.key, s])),
+    [model],
+  );
+
   const loading = schemeQ.isLoading || latestQ.isLoading || txQ.isLoading || exclQ.isLoading;
   const err = schemeQ.error ?? latestQ.error ?? txQ.error ?? exclQ.error;
   const windowLabel =
@@ -461,9 +485,9 @@ export function LiquidityReportPage() {
     <div className="display-num space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-gray-600">
-          Average {cashView ? <>cash out of <span className="font-semibold text-navy-900">{accountLabel}</span></> : 'spend'} by day of month over{' '}
-          <span className="font-semibold text-navy-900">{windowLabel}</span> ({WINDOW_MONTHS} complete
-          months), against projected paychecks for{' '}
+          Expected {cashView ? <>cash out of <span className="font-semibold text-navy-900">{accountLabel}</span></> : 'spend'} by day of month, built from{' '}
+          <span className="font-semibold text-navy-900">{windowLabel}</span> ({WINDOW_MONTHS} complete months, last{' '}
+          {RECENT_MONTHS} weighted heaviest), against projected paychecks for{' '}
           <span className="font-semibold text-navy-900">{formatPeriod(projMonth)}</span>.
         </p>
         <div className="flex flex-wrap items-center gap-3">
@@ -483,23 +507,6 @@ export function LiquidityReportPage() {
                 </button>
               );
             })}
-          </div>
-          <div
-            className="flex gap-1 rounded-full border border-navy-200 bg-white p-0.5"
-            title="Exact: same description and amount. Similar: same category, amount within 10%."
-          >
-            {(['similar', 'exact'] as MatchMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMatchMode(m)}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  matchMode === m ? 'bg-navy-800 text-white' : 'text-navy-700 hover:bg-navy-50'
-                }`}
-              >
-                {m === 'exact' ? 'Exact match' : 'Similar match'}
-              </button>
-            ))}
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-gray-700">
             <input
@@ -612,9 +619,9 @@ export function LiquidityReportPage() {
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Kpi
-              label={cashView ? 'Avg monthly cash out' : 'Avg monthly spend'}
-              value={fmtUsd(model.totalRec + model.totalAdd)}
-              subtitle={`${fmtUsd(model.totalRec)} recurring · ${fmtUsd(model.totalAdd)} additional`}
+              label={`Expected ${cashView ? 'cash out' : 'spend'} · ${formatPeriod(projMonth, 'short')}`}
+              value={fmtUsd(monthView.spend)}
+              subtitle={`${fmtUsd(monthView.recurringTotal)} recurring bills · ${fmtUsd(monthView.additionalTotal)} additional`}
             />
             <Kpi
               label={`Expected paychecks · ${formatPeriod(projMonth, 'short')}`}
@@ -624,7 +631,7 @@ export function LiquidityReportPage() {
             <Kpi
               label="Projected net for month"
               value={sensitive(monthView.net)}
-              subtitle="Paychecks − average spend"
+              subtitle="Paychecks − expected spend"
               trend={
                 hideIncomeAssets
                   ? undefined
@@ -642,9 +649,7 @@ export function LiquidityReportPage() {
           <Card padded={false}>
             <Card.Header
               title="Monthly vintage — cash in vs. cash out by day"
-              subtitle={`Spend bars are ${WINDOW_MONTHS}-month averages by transaction date. Recurring = ${
-                matchMode === 'exact' ? 'same description & amount' : 'same category, amount within 10%'
-              } in ≥${RECURRING_MIN_MONTHS} of ${WINDOW_MONTHS} months within ±${RECURRING_DAY_TOLERANCE} days. Click a day to drill in.`}
+              subtitle={`Navy = recurring bills at their expected amount on their usual day. Gold = other spend, a ${WINDOW_MONTHS}-month day-of-month average where the last ${RECENT_MONTHS} months count ${RECENT_WEIGHT}×. Click a day to drill in.`}
             />
             <div className="px-3 pb-3 pt-2">{chartOptions && <HChart options={chartOptions} />}</div>
           </Card>
@@ -726,7 +731,7 @@ export function LiquidityReportPage() {
                             <Badge tone="outline">Excluded</Badge>
                           ) : (
                             <Badge tone={t.kind === 'recurring' ? 'navy' : 'gold'}>
-                              {t.kind === 'recurring' ? `Recurring · ${t.monthsMatched}/${WINDOW_MONTHS}` : 'Additional'}
+                              {t.kind === 'recurring' ? `Recurring · ${seriesByKey.get(t.seriesKey)?.label ?? ''}` : 'Additional'}
                             </Badge>
                           )}
                         </td>
@@ -850,8 +855,8 @@ export function LiquidityReportPage() {
 
           <Card padded={false}>
             <Card.Header
-              title={`Recurring expenses detected (${model.patterns.length})`}
-              subtitle="The transactions that make up the navy bars."
+              title={`Recurring expenses to expect · ${formatPeriod(projMonth, 'short')} (${model.series.length})`}
+              subtitle={`${fmtUsd(monthView.recurringTotal)} in bills that showed up on a steady day in ≥${RECURRING_MIN_MONTHS} of ${WINDOW_MONTHS} months, or both of the last ${RECENT_MONTHS} months (≥${RECURRING_MIN_MONTHS_IF_RECENT} overall). Expected = average of the last ${RECENT_MONTHS} months. Click a row to see the actual transactions.`}
               action={
                 <button
                   type="button"
@@ -866,34 +871,89 @@ export function LiquidityReportPage() {
               <table className={RT.table}>
                 <thead className={RT.head}>
                   <tr>
-                    <th className={`${RT.th} ${RT.thLeft}`}>Typical day</th>
-                    <th className={`${RT.th} ${RT.thLeft}`}>Description</th>
-                    <th className={`${RT.th} ${RT.thLeft}`}>Category</th>
-                    <th className={`${RT.th} ${RT.thLeft}`}>Months</th>
-                    <th className={`${RT.th} ${RT.thRight}`}>Amount</th>
+                    <th className={`${RT.th} ${RT.thLeft} w-[90px]`}>Usual day</th>
+                    <th className={`${RT.th} ${RT.thLeft}`}>Expense</th>
+                    <th className={`${RT.th} ${RT.thLeft}`}>Seen</th>
+                    <th className={`${RT.th} ${RT.thLeft}`}>Last paid</th>
+                    <th className={`${RT.th} ${RT.thRight}`}>Expected</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {model.patterns.map((p) => (
-                    <tr
-                      key={p.matchKey}
-                      className={`${RT.detailRow} cursor-pointer`}
-                      onClick={() => {
-                        setSelectedDay(p.typicalDay);
-                        setKindFilter('recurring');
-                      }}
-                    >
-                      <td className={`${RT.cellLeft} tabular-nums`}>{ordinal(p.typicalDay)}</td>
-                      <td className={`${RT.cellLeft} max-w-[420px] truncate font-medium text-navy-900`}>
-                        {p.description}
+                  {model.series.map((s) => {
+                    const open = openSeries === s.key;
+                    const seen = new Set(s.monthKeys);
+                    return (
+                      <Fragment key={s.key}>
+                        <tr
+                          className={`${RT.detailRow} cursor-pointer ${open ? 'bg-navy-50/60' : ''}`}
+                          onClick={() => setOpenSeries(open ? null : s.key)}
+                        >
+                          <td className={`${RT.cellLeft} tabular-nums`}>
+                            <span className="mr-1.5 inline-block w-3 text-gray-400">{open ? '▾' : '▸'}</span>
+                            {ordinal(s.typicalDay)}
+                          </td>
+                          <td className={RT.cellLeft}>
+                            <div className="font-medium text-navy-900">{s.label}</div>
+                            <div className="max-w-[420px] truncate text-[11px] text-gray-500">{s.lastDescription}</div>
+                          </td>
+                          <td className={RT.cellLeft}>
+                            <div
+                              className="flex gap-0.5"
+                              title={`Seen in ${s.monthKeys.length} of ${WINDOW_MONTHS} months`}
+                            >
+                              {months.map((m) => {
+                                const k = `${m.year}-${String(m.month).padStart(2, '0')}`;
+                                return (
+                                  <span
+                                    key={k}
+                                    title={formatPeriod(m, 'short')}
+                                    className={`inline-block h-2.5 w-2.5 rounded-sm ${
+                                      seen.has(k) ? 'bg-navy-700' : 'bg-gray-200'
+                                    }`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className={`${RT.cellLeft} tabular-nums text-gray-600`}>
+                            {formatDate(s.lastDate)} · {fmtUsd(s.lastAmount, { decimals: 2 })}
+                          </td>
+                          <td className={`${RT.cellRight} font-semibold`}>{fmtUsd(s.expectedAmount, { decimals: 2 })}</td>
+                        </tr>
+                        {open &&
+                          s.txns.map((t) => (
+                            <tr
+                              key={t.id}
+                              className={`${RT.detailRow} cursor-pointer bg-gray-50/70`}
+                              onClick={() => setDetailTxnId(t.id)}
+                            >
+                              <td className={`${RT.cellLeft} pl-8 tabular-nums text-gray-600`}>{formatDate(t.date)}</td>
+                              <td className={`${RT.cellLeft} max-w-[420px] truncate text-gray-800`} colSpan={2}>
+                                {t.description}
+                              </td>
+                              <td className={`${RT.cellLeft} text-gray-600`}>
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className="inline-block h-2.5 w-1 rounded-full"
+                                    style={{ backgroundColor: accountStripeHex(t.account_id) }}
+                                  />
+                                  {t.account_name}
+                                </span>
+                              </td>
+                              <td className={`${RT.cellRight} text-gray-800`}>{fmtUsd(t.amount, { decimals: 2 })}</td>
+                            </tr>
+                          ))}
+                      </Fragment>
+                    );
+                  })}
+                  {model.series.length > 0 && (
+                    <tr className={RT.detailRow}>
+                      <td className={`${RT.cellLeft} font-semibold text-navy-900`} colSpan={4}>
+                        Total recurring for {formatPeriod(projMonth, 'short')}
                       </td>
-                      <td className={`${RT.cellLeft} text-gray-700`}>{p.category}</td>
-                      <td className={`${RT.cellLeft} tabular-nums text-gray-600`}>
-                        {p.monthsSeen}/{WINDOW_MONTHS}
-                      </td>
-                      <td className={RT.cellRight}>{fmtUsd(p.amount, { decimals: 2 })}</td>
+                      <td className={`${RT.cellRight} font-semibold`}>{fmtUsd(monthView.recurringTotal, { decimals: 2 })}</td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
               </table>
             )}

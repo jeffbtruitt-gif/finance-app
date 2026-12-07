@@ -1,12 +1,15 @@
 /**
  * Liquidity report model — pure functions, no React / Supabase.
  *
- * 1. Monthly "vintage" view: for each day-of-month (1–31), the average amount
- *    spent on that day across the trailing window (default 6 complete months).
- * 2. Recurring vs additional split: a transaction is RECURRING when the exact
- *    same transaction (normalized description + same amount to the cent)
- *    shows up in at least 5 of the 6 window months within ±2 days of its own
- *    day-of-month. Everything else is ADDITIONAL.
+ * 1. Recurring expenses: spending is grouped into "series" by category +
+ *    payee, clustered by day of month. A series is RECURRING when it shows up
+ *    at most twice a month on a consistent day, in at least 4 of the 6
+ *    window months — or in both of the last 2 months and 3+ months overall.
+ *    Its EXPECTED amount is the average of the last 2 months it appeared in,
+ *    so a changed bill (e.g. mortgage after an escrow change) updates fast.
+ * 2. Daily vintage view: recurring series are placed on their typical day at
+ *    their expected amount; everything else ("additional") is a weighted
+ *    day-of-month average where the last 2 months count double.
  * 3. Paycheck projection: Salary-category deposits are grouped by payer,
  *    their cadence (weekly / bi-weekly / semi-monthly / monthly) is inferred
  *    from past pay dates, and future pay dates + amounts are projected.
@@ -23,19 +26,54 @@ import { periodKey, shiftPeriod } from '@/lib/period';
 // ---------------------------------------------------------------------------
 
 export const WINDOW_MONTHS = 6;
-export const RECURRING_MIN_MONTHS = 5;
-export const RECURRING_DAY_TOLERANCE = 2;
-/** "Similar" match mode: same category, amount within this fraction. */
-export const SIMILAR_AMOUNT_TOLERANCE = 0.1;
-
+/** The most recent N window months get extra weight. */
+export const RECENT_MONTHS = 2;
+/** Weight of a recent month in the additional-spend averages (older = 1). */
+export const RECENT_WEIGHT = 2;
+/** Recurring if seen in this many window months… */
+export const RECURRING_MIN_MONTHS = 4;
+/** …or in every recent month and at least this many months overall. */
+export const RECURRING_MIN_MONTHS_IF_RECENT = 3;
+/** A bill hits at most this many times a month (rules out groceries, Amazon). */
+export const RECURRING_MAX_PER_MONTH = 2;
+/** Day-of-month gap that splits a payee into separate bills. */
+export const DAY_CLUSTER_GAP = 6;
+/** A single bill's days must fall within this span. */
+export const DAY_CLUSTER_MAX_SPAN = 10;
+/** Same-category series with no month overlap merge when amounts are this close. */
+export const MERGE_AMOUNT_TOLERANCE = 0.15;
 /**
- * similar — same category AND amount within ±10% (default; catches bills whose
- *           description or amount drifts, e.g. a mortgage after escrow changes).
- * exact   — same normalized description AND same amount to the cent.
+ * How steady a series' monthly amount must be to count as a bill. A month is
+ * "steady" when it is within the tolerance of the series' typical month; at
+ * least AMOUNT_STEADY_SHARE of months must be steady.
+ *   - Bill categories (mortgage, utilities, insurance, Target card…): any amount.
+ *   - Everyday categories (restaurants, groceries…): only a near-identical
+ *     charge counts, which catches memberships/subscriptions but not habits.
+ *   - Everything else: ±30%.
  */
-export type MatchMode = 'exact' | 'similar';
+export const AMOUNT_STEADY_SHARE = 0.75;
+export const AMOUNT_STEADY_TOLERANCE = 0.3;
+export const EVERYDAY_STEADY_TOLERANCE = 0.05;
+const BILL_GROUPS = new Set(['Rent & Utilities', 'Savings']);
+const BILL_CATEGORIES = new Set(['Target']);
+const EVERYDAY_CATEGORIES = new Set([
+  'Groceries',
+  'Restaurants',
+  'Transportation',
+  'Shopping',
+  'Amazon',
+  'Gifts',
+  'Miscellaneous',
+]);
 
-/** Category groups never counted as spending. */
+function steadyTolerance(t: ReportShellTransaction): { tol: number; minMonths: number } | null {
+  if (BILL_GROUPS.has(t.category_group ?? '') || BILL_CATEGORIES.has(t.category_name ?? '')) return null;
+  if (EVERYDAY_CATEGORIES.has(t.category_name ?? '')) {
+    return { tol: EVERYDAY_STEADY_TOLERANCE, minMonths: RECURRING_MIN_MONTHS };
+  }
+  return { tol: AMOUNT_STEADY_TOLERANCE, minMonths: RECURRING_MIN_MONTHS_IF_RECENT };
+}
+
 const NON_SPEND_GROUPS = new Set(['Income', 'Transfer']);
 
 /** Deposits smaller than this (e.g. $50 Cargill wellness credits) aren't paychecks. */
@@ -107,8 +145,9 @@ export function windowMonths(anchor: Period, n = WINDOW_MONTHS): Period[] {
   return out;
 }
 
+
 // ---------------------------------------------------------------------------
-// Spending + recurring classification
+// Spending filter
 // ---------------------------------------------------------------------------
 
 export type ExpenseKind = 'recurring' | 'additional';
@@ -117,16 +156,13 @@ export interface ClassifiedExpense extends ReportShellTransaction {
   day: number;
   monthKey: string;
   kind: ExpenseKind;
-  /** How many window months contain this exact transaction within ±tolerance days. */
-  monthsMatched: number;
-  matchKey: string;
+  /** Recurring series key, or '' for additional spend. */
+  seriesKey: string;
 }
 
 /**
- * Description normalization for "exact transaction" matching: uppercase,
- * collapse whitespace, and drop long digit runs / masked IDs (ACH trace
- * numbers, confirmation numbers, embedded dates) that change every month
- * even though it is the same bill.
+ * Description normalization: uppercase, collapse whitespace, and drop long
+ * digit runs / masked IDs (ACH trace numbers, confirmation numbers).
  */
 export function normalizeDescription(desc: string): string {
   return desc
@@ -136,6 +172,40 @@ export function normalizeDescription(desc: string): string {
     .replace(/[#*]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const PAYEE_PREFIXES =
+  /^(WITHDRAWAL|ACH|PAYMENT TO|TRANSFER TO|HOME BANKING|PMT TO|APLPAY|TST|SQ|SP|POS|PURCHASE|DEBIT)\s+/;
+
+const PAYEE_STOPWORDS = new Set(['OF', 'THE', 'AND', 'TO', 'FOR', 'INC', 'LLC', 'CO']);
+
+/**
+ * Short payee key for grouping: strips bank boilerplate ("WITHDRAWAL ACH",
+ * "PAYMENT TO", "TYPE: … ID: …"), digits and punctuation, then keeps the
+ * first two words. "WITHDRAWAL ACH BCU MORTGAGE TYPE: LOAN PAYMT…" → "BCU MORTGAGE".
+ */
+export function payeeKey(desc: string): string {
+  let s = desc.toUpperCase().split(/\s(?:TYPE|ID|CO|NAME|ENTRY CLASS CODE):/)[0];
+  s = s.replace(/[^A-Z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 4; i++) {
+    const next = s.replace(PAYEE_PREFIXES, '');
+    if (next === s) break;
+    s = next;
+  }
+  // Keep two meaningful words ("CITY OF CHANHASS" → "CITY OF CHANHASS").
+  const words = s.split(' ').filter((w) => w.length > 1);
+  const out: string[] = [];
+  let meaningful = 0;
+  for (const w of words) {
+    out.push(w);
+    if (!PAYEE_STOPWORDS.has(w)) meaningful += 1;
+    if (meaningful >= 2) break;
+  }
+  return out.join(' ') || 'OTHER';
+}
+
+function titleCase(s: string): string {
+  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export interface SpendOptions {
@@ -165,127 +235,249 @@ export function isSpendTransaction(t: ReportShellTransaction, opts: SpendOptions
   return true;
 }
 
-export function classifyExpenses(
+// ---------------------------------------------------------------------------
+// Recurring series
+// ---------------------------------------------------------------------------
+
+type Base = ReportShellTransaction & { day: number; monthKey: string };
+
+export interface RecurringSeries {
+  key: string;
+  /** Display name: category, plus payee when the category has several bills. */
+  label: string;
+  payee: string;
+  category: string | null;
+  categoryGroup: string | null;
+  /** Typical day of month it posts. */
+  typicalDay: number;
+  /** What to expect this month: average of the last 2 months it appeared. */
+  expectedAmount: number;
+  lastAmount: number;
+  lastDate: string;
+  lastDescription: string;
+  /** Window months it appeared in (keys 'YYYY-MM'). */
+  monthKeys: string[];
+  /** The actual transactions, newest first. */
+  txns: Base[];
+}
+
+interface Cluster {
+  category_id: string;
+  payee: string;
+  rows: Base[];
+}
+
+function monthSet(rows: Base[]): Set<string> {
+  return new Set(rows.map((r) => r.monthKey));
+}
+
+function maxPerMonth(rows: Base[]): number {
+  const n = new Map<string, number>();
+  for (const r of rows) n.set(r.monthKey, (n.get(r.monthKey) ?? 0) + 1);
+  return Math.max(0, ...n.values());
+}
+
+function monthlyMedian(rows: Base[]): number {
+  const sums = new Map<string, number>();
+  for (const r of rows) sums.set(r.monthKey, (sums.get(r.monthKey) ?? 0) + r.amount);
+  return median([...sums.values()]);
+}
+
+/** Split one payee's rows into day-of-month clusters. */
+function clusterByDay(rows: Base[]): Base[][] {
+  const sorted = [...rows].sort((a, b) => a.day - b.day);
+  const out: Base[][] = [];
+  let cur: Base[] = [];
+  for (const r of sorted) {
+    if (cur.length && r.day - cur[cur.length - 1].day > DAY_CLUSTER_GAP) {
+      out.push(cur);
+      cur = [];
+    }
+    cur.push(r);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+export function detectRecurring(
   txns: ReportShellTransaction[],
   months: Period[],
-  opts: SpendOptions & { matchMode?: MatchMode },
-): ClassifiedExpense[] {
-  const similar = opts.matchMode === 'similar';
-  const monthKeys = new Set(months.map(periodKey));
-  const base = txns
-    .filter((t) => monthKeys.has(t.date.slice(0, 7)) && isSpendTransaction(t, opts))
-    .map((t) => ({
-      ...t,
-      day: parseIso(t.date).d,
-      monthKey: t.date.slice(0, 7),
-      matchKey: similar
-        ? `cat:${t.category_id ?? 'none'}`
-        : `${normalizeDescription(t.description)}|${t.amount.toFixed(2)}`,
-    }));
+  opts: SpendOptions,
+): { series: RecurringSeries[]; expenses: ClassifiedExpense[] } {
+  const monthKeys = months.map(periodKey);
+  const inWindow = new Set(monthKeys);
+  const recentKeys = monthKeys.slice(-RECENT_MONTHS);
 
-  const byKey = new Map<string, typeof base>();
+  const base: Base[] = txns
+    .filter((t) => inWindow.has(t.date.slice(0, 7)) && isSpendTransaction(t, opts))
+    .map((t) => ({ ...t, day: parseIso(t.date).d, monthKey: t.date.slice(0, 7) }));
+
+  // 1. Group outflows by category + payee, then split by day of month.
+  const groups = new Map<string, Base[]>();
   for (const t of base) {
-    const arr = byKey.get(t.matchKey);
-    if (arr) arr.push(t);
-    else byKey.set(t.matchKey, [t]);
+    if (t.amount <= 0) continue;
+    const k = `${t.category_id ?? 'none'}|${payeeKey(t.description)}`;
+    const g = groups.get(k);
+    if (g) g.push(t);
+    else groups.set(k, [t]);
+  }
+  let clusters: Cluster[] = [];
+  for (const [k, rows] of groups) {
+    const [category_id, payee] = k.split('|');
+    for (const c of clusterByDay(rows)) {
+      const days = c.map((r) => r.day);
+      if (Math.max(...days) - Math.min(...days) > DAY_CLUSTER_MAX_SPAN) continue;
+      if (maxPerMonth(c) > RECURRING_MAX_PER_MONTH) continue;
+      clusters.push({ category_id, payee, rows: c });
+    }
   }
 
-  return base.map((t) => {
-    const peers = byKey.get(t.matchKey) ?? [];
-    const matched = new Set<string>();
-    for (const p of peers) {
-      if (Math.abs(p.day - t.day) > RECURRING_DAY_TOLERANCE) continue;
-      if (similar && Math.abs(p.amount - t.amount) > Math.abs(t.amount) * SIMILAR_AMOUNT_TOLERANCE) continue;
-      matched.add(p.monthKey);
+  // 2. Merge same-category clusters whose payee text changed between months
+  //    (e.g. "Payment to Baxter Credit Union" vs "ACH BCU MORTGAGE"): no month
+  //    overlap, similar amount, similar day.
+  clusters.sort((a, b) => b.rows.length - a.rows.length);
+  const merged: Cluster[] = [];
+  for (const c of clusters) {
+    const cMonths = monthSet(c.rows);
+    const cAmt = monthlyMedian(c.rows);
+    const cDay = median(c.rows.map((r) => r.day));
+    // Only bill categories merge, and only pieces that already repeat on
+    // their own — otherwise one-off visits chain into fake series.
+    const canMerge = !steadyTolerance(c.rows[0]) && cMonths.size >= 2;
+    const host = !canMerge ? undefined : merged.find((m) => {
+      if (m.category_id !== c.category_id || m.category_id === 'none') return false;
+      const mMonths = monthSet(m.rows);
+      for (const k of cMonths) if (mMonths.has(k)) return false;
+      const mAmt = monthlyMedian(m.rows);
+      if (Math.abs(mAmt - cAmt) > Math.max(mAmt, cAmt) * MERGE_AMOUNT_TOLERANCE) return false;
+      return Math.abs(median(m.rows.map((r) => r.day)) - cDay) <= DAY_CLUSTER_GAP;
+    });
+    if (host) host.rows.push(...c.rows);
+    else merged.push({ ...c, rows: [...c.rows] });
+  }
+
+  // 3. Keep the ones that recur, weighting the last 2 months.
+  const series: RecurringSeries[] = [];
+  for (const c of merged) {
+    const ms = monthSet(c.rows);
+    const recentHits = recentKeys.filter((k) => ms.has(k)).length;
+    const recurring =
+      recentHits >= 1 &&
+      (ms.size >= RECURRING_MIN_MONTHS ||
+        (recentHits === recentKeys.length && ms.size >= RECURRING_MIN_MONTHS_IF_RECENT));
+    if (!recurring) continue;
+    const rule = steadyTolerance(c.rows[0]);
+    if (rule) {
+      if (ms.size < rule.minMonths) continue;
+      const typical = monthlyMedian(c.rows);
+      const perMonth = new Map<string, number>();
+      for (const r of c.rows) perMonth.set(r.monthKey, (perMonth.get(r.monthKey) ?? 0) + r.amount);
+      const steady = [...perMonth.values()].filter((v) => Math.abs(v - typical) <= typical * rule.tol);
+      if (steady.length / perMonth.size < AMOUNT_STEADY_SHARE) continue;
     }
-    const monthsMatched = matched.size;
-    return {
-      ...t,
-      monthsMatched,
-      kind: monthsMatched >= RECURRING_MIN_MONTHS ? 'recurring' : 'additional',
-    };
-  });
+
+    const rows = [...c.rows].sort((a, b) => b.date.localeCompare(a.date));
+    const sums = new Map<string, number>();
+    for (const r of rows) sums.set(r.monthKey, (sums.get(r.monthKey) ?? 0) + r.amount);
+    const lastTwo = [...sums.keys()].sort().slice(-RECENT_MONTHS);
+    const expectedAmount = lastTwo.reduce((s, k) => s + sums.get(k)!, 0) / lastTwo.length;
+    const latest = rows[0];
+    series.push({
+      key: `${c.category_id}|${c.payee}|${Math.round(median(rows.map((r) => r.day)))}`,
+      label: '',
+      payee: titleCase(payeeKey(latest.description)),
+      category: latest.category_name,
+      categoryGroup: latest.category_group,
+      typicalDay: Math.round(median(rows.map((r) => r.day))),
+      expectedAmount,
+      lastAmount: sums.get(latest.monthKey)!,
+      lastDate: latest.date,
+      lastDescription: latest.description,
+      monthKeys: [...ms].sort(),
+      txns: rows,
+    });
+  }
+
+  // Label: just the category when it is a bill category holding one bill
+  // (Mortgage, Car Loan),
+  // otherwise "Category · Payee" (Utilities · Spotify).
+  const perCat = new Map<string, number>();
+  for (const s of series) perCat.set(s.category ?? '', (perCat.get(s.category ?? '') ?? 0) + 1);
+  for (const s of series) {
+    const billLike = !steadyTolerance(s.txns[0]);
+    s.label =
+      s.category && billLike && perCat.get(s.category) === 1
+        ? s.category
+        : `${s.category ?? 'Uncategorized'} · ${s.payee}`;
+  }
+  series.sort((a, b) => a.typicalDay - b.typicalDay || b.expectedAmount - a.expectedAmount);
+
+  const seriesOf = new Map<string, string>();
+  for (const s of series) for (const t of s.txns) seriesOf.set(t.id, s.key);
+  const expenses: ClassifiedExpense[] = base.map((t) => ({
+    ...t,
+    seriesKey: seriesOf.get(t.id) ?? '',
+    kind: seriesOf.has(t.id) ? 'recurring' : 'additional',
+  }));
+  return { series, expenses };
 }
+
+// ---------------------------------------------------------------------------
+// Day buckets
+// ---------------------------------------------------------------------------
 
 export interface DayBucket {
   day: number;
   /** Months in the window that actually have this calendar day (31st is rarer). */
   monthsWithDay: number;
-  recurringTotal: number;
-  additionalTotal: number;
+  /** Expected recurring bills posting on this day. */
   recurringAvg: number;
+  /** Weighted average of non-recurring spend on this day (recent months ×2). */
   additionalAvg: number;
   txnCount: number;
 }
 
-export function buildDayBuckets(expenses: ClassifiedExpense[], months: Period[]): DayBucket[] {
+export function buildDayBuckets(
+  expenses: ClassifiedExpense[],
+  series: RecurringSeries[],
+  months: Period[],
+): DayBucket[] {
+  const keys = months.map(periodKey);
+  const recent = new Set(keys.slice(-RECENT_MONTHS));
+  const weightOf = (k: string) => (recent.has(k) ? RECENT_WEIGHT : 1);
+
   const out: DayBucket[] = [];
   for (let day = 1; day <= 31; day++) {
-    const monthsWithDay = months.filter((p) => daysInMonth(p.year, p.month) >= day).length;
     out.push({
       day,
-      monthsWithDay,
-      recurringTotal: 0,
-      additionalTotal: 0,
+      monthsWithDay: months.filter((p) => daysInMonth(p.year, p.month) >= day).length,
       recurringAvg: 0,
       additionalAvg: 0,
       txnCount: 0,
     });
   }
+  for (const s of series) out[s.typicalDay - 1].recurringAvg += s.expectedAmount;
+
+  const addTotals = out.map(() => 0);
   for (const e of expenses) {
     const b = out[e.day - 1];
     if (!b) continue;
-    if (e.kind === 'recurring') b.recurringTotal += e.amount;
-    else b.additionalTotal += e.amount;
     b.txnCount += 1;
+    if (e.kind === 'additional') addTotals[e.day - 1] += e.amount * weightOf(e.monthKey);
   }
   for (const b of out) {
-    const n = Math.max(1, b.monthsWithDay);
-    b.recurringAvg = b.recurringTotal / n;
-    b.additionalAvg = b.additionalTotal / n;
+    const w = months
+      .filter((p) => daysInMonth(p.year, p.month) >= b.day)
+      .reduce((s, p) => s + weightOf(periodKey(p)), 0);
+    b.additionalAvg = addTotals[b.day - 1] / Math.max(1, w);
   }
   return out;
-}
-
-export interface RecurringPattern {
-  matchKey: string;
-  description: string;
-  amount: number;
-  typicalDay: number;
-  monthsSeen: number;
-  category: string | null;
-}
-
-export function recurringPatterns(expenses: ClassifiedExpense[]): RecurringPattern[] {
-  const groups = new Map<string, ClassifiedExpense[]>();
-  for (const e of expenses) {
-    if (e.kind !== 'recurring') continue;
-    const k = e.matchKey.startsWith('cat:')
-      ? `${e.matchKey}|${normalizeDescription(e.description)}`
-      : e.matchKey;
-    const arr = groups.get(k);
-    if (arr) arr.push(e);
-    else groups.set(k, [e]);
-  }
-  return [...groups.entries()]
-    .map(([k, g]) => ({ k, g }))
-    .map(({ k, g }) => ({ ...summarize(g), matchKey: k }))
-    .sort((a, b) => a.typicalDay - b.typicalDay || b.amount - a.amount);
-}
-
-function summarize(g: ClassifiedExpense[]): Omit<RecurringPattern, 'matchKey'> {
-  return {
-    description: g[0].description,
-    amount: median(g.map((x) => x.amount)),
-    typicalDay: Math.round(median(g.map((x) => x.day))),
-    monthsSeen: new Set(g.map((x) => x.monthKey)).size,
-    category: g[0].category_name,
-  };
 }
 
 // ---------------------------------------------------------------------------
 // Paychecks
 // ---------------------------------------------------------------------------
+
 
 export type Cadence = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly' | 'irregular';
 
