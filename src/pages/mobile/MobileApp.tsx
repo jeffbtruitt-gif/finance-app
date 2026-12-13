@@ -1,6 +1,7 @@
 import { groupCategories, quickAssignCategories } from '@/components/CategoryPicker';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { OneMoScreen } from './OneMoScreen';
+import { LiquidityScreen } from './LiquidityScreen';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useHousehold } from '@/api/household';
 import { defaultSchemeQueryKey, fetchDefaultSchemeId } from '@/api/reports';
@@ -698,17 +699,18 @@ function RulesScreen({ rules, onToggle }: Omit<RulesScreenProps, 'onNew'>) {
 
 // ── Tab bar ───────────────────────────────────────────────────────────────────
 
-type Tab = '1mo' | 'review' | 'tx' | 'rules';
+type Tab = '1mo' | 'liq' | 'review' | 'tx' | 'rules';
 
 function TabStrip({ tab, setTab, reviewCount }: { tab: Tab; setTab: (t: Tab) => void; reviewCount: number }) {
   const tabs: { id: Tab; label: string }[] = [
     { id: '1mo', label: '1 MO' },
+    { id: 'liq', label: 'Liquidity' },
     { id: 'review', label: 'Review' },
     { id: 'tx', label: 'Transactions' },
     { id: 'rules', label: 'Rules' },
   ];
   return (
-    <div style={{ display: 'flex', padding: '0 20px', gap: 4 }}>
+    <div style={{ display: 'flex', padding: '0 14px', gap: 2, overflowX: 'auto', scrollbarWidth: 'none' }}>
       {tabs.map(t => {
         const active = tab === t.id;
         return (
@@ -754,7 +756,7 @@ function PageHeader({
   tab: Tab; setTab: (t: Tab) => void; reviewCount: number;
   subtitle?: string; onNewRule: () => void; onRunRules: () => void; runningRules?: boolean;
 }) {
-  const titles: Record<Tab, string> = { '1mo': 'Budget', review: 'Review', tx: 'Transactions', rules: 'Rules' };
+  const titles: Record<Tab, string> = { '1mo': 'Budget', liq: 'Liquidity', review: 'Review', tx: 'Transactions', rules: 'Rules' };
   return (
     <div style={{ flexShrink: 0, background: '#fff', borderBottom: '1px solid #eef0f7' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', padding: '14px 20px 6px' }}>
@@ -1010,6 +1012,7 @@ export function MobileApp() {
         {tab === '1mo' && hid && sid && (
           <OneMoScreen householdId={hid} schemeId={sid} />
         )}
+        {tab === 'liq' && <LiquidityScreen />}
         {tab === 'review' && (
           <ReviewScreen
             queue={queue}
