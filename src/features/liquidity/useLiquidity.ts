@@ -341,7 +341,8 @@ export function useLiquidity({ chartHeight = 420, compactChart = false }: { char
       xAxis: {
         categories: days.map(String),
         title: { text: compactChart ? undefined : 'Day of month' },
-        labels: compactChart ? { step: 5 } : undefined,
+        // Highcharts 13 crashes on an explicit `labels: undefined`, so only add the key when set.
+        ...(compactChart ? { labels: { step: 5 } } : {}),
         plotBands:
           selectedDay != null
             ? [{ from: selectedDay - 1.5, to: selectedDay - 0.5, color: 'rgba(201,168,76,0.14)' }]
