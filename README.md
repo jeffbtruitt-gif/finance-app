@@ -250,3 +250,5 @@ If empty, the UUID was wrong.
 **404 on `https://jeffbtruitt-gif.github.io/finance-app/transactions` after a hard refresh** — should be handled by the `404.html` fallback in the workflow. If not, check that the workflow ran successfully and that `dist/404.html` exists in the deployed artifact.
 
 **Asset loads 404 in dev** — make sure the dev server is at `localhost:5173`, not `localhost:5173/finance-app`. The `base` config only kicks in for production builds.
+
+<!-- Redeployed 2026-12-21: the Dec 13 deploy was serving empty files. -->
