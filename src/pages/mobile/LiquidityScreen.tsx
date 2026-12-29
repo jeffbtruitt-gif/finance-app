@@ -13,6 +13,7 @@ import {
   ordinal,
 } from '@/features/liquidity/liquidityModel';
 import { LIQUIDITY_COLORS, useLiquidity, type KindFilter } from '@/features/liquidity/useLiquidity';
+import { LiquidityCalendar, LiquidityViewToggle, useLiquidityView } from '@/features/liquidity/LiquidityCalendar';
 
 /**
  * Mobile Liquidity tab — same data and logic as /reports/liquidity
@@ -121,13 +122,14 @@ export function LiquidityScreen() {
   const {
     sensitive, hideIncomeAssets, includeYearly, setIncludeYearly,
     accountInfo, accountIds, cashView, accountLabel, setAccountSel, toggleAccount,
-    projOffset, setProjOffset, thisMonth, projMonth, today,
+    projOffset, setProjOffset, thisMonth, projMonth, projDim, today,
     selectedDay, setSelectedDay, kindFilter, setKindFilter,
     cashBalances, months, windowLabel, model, monthView, chartOptions,
     dayTxns, dayIncludedTotal, dayExcludedCount, upcoming, seriesByKey,
     toggleExcluded, loading, err,
   } = L;
 
+  const [view, setView] = useLiquidityView();
   const [showBalances, setShowBalances] = useState(false);
   const [showBills, setShowBills] = useState(true);
   const [openSeries, setOpenSeries] = useState<string | null>(null);
@@ -237,8 +239,23 @@ export function LiquidityScreen() {
             <Section
               title="Cash in vs. out by day"
               subtitle={`${cashView ? accountLabel : 'All accounts'} · ${windowLabel}, last ${RECENT_MONTHS} months ${RECENT_WEIGHT}×. Tap a day.`}
+              action={<LiquidityViewToggle view={view} onChange={setView} />}
             >
-              <div style={{ padding: '0 4px 8px' }}>{chartOptions && <HChart options={chartOptions} />}</div>
+              {view === 'calendar' ? (
+                <LiquidityCalendar
+                  compact
+                  model={model}
+                  monthView={monthView}
+                  projMonth={projMonth}
+                  projDim={projDim}
+                  today={today}
+                  hideIncomeAssets={hideIncomeAssets}
+                  selectedDay={selectedDay}
+                  setSelectedDay={setSelectedDay}
+                />
+              ) : (
+                <div style={{ padding: '0 4px 8px' }}>{chartOptions && <HChart options={chartOptions} />}</div>
+              )}
             </Section>
 
             {/* Day drill-down */}
