@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { MONTH_NAMES_SHORT } from '@/lib/period';
 import { fmtUsd } from '@/lib/money';
 import { ordinal } from '@/features/liquidity/liquidityModel';
@@ -9,51 +9,6 @@ import { LIQUIDITY_COLORS, type useLiquidity } from '@/features/liquidity/useLiq
  * as the chart (useLiquidity), laid out as the projected month. Shared by the
  * desktop page and, with `compact`, the mobile tab.
  */
-
-export type LiquidityView = 'chart' | 'calendar';
-const VIEW_KEY = 'tf:liquidity-view:v1';
-
-/** Chart/Calendar choice, remembered on this device. */
-export function useLiquidityView(): [LiquidityView, (v: LiquidityView) => void] {
-  const [view, setView] = useState<LiquidityView>(() => {
-    try {
-      return localStorage.getItem(VIEW_KEY) === 'calendar' ? 'calendar' : 'chart';
-    } catch {
-      return 'chart';
-    }
-  });
-  return [
-    view,
-    (v) => {
-      setView(v);
-      try {
-        localStorage.setItem(VIEW_KEY, v);
-      } catch {
-        /* ignore */
-      }
-    },
-  ];
-}
-
-export function LiquidityViewToggle({ view, onChange }: { view: LiquidityView; onChange: (v: LiquidityView) => void }) {
-  return (
-    <div className="flex gap-1 rounded-full border border-navy-200 bg-white p-0.5">
-      {(['chart', 'calendar'] as const).map((v) => (
-        <button
-          key={v}
-          type="button"
-          aria-pressed={view === v}
-          onClick={() => onChange(v)}
-          className={`rounded-full px-3 py-1 text-xs font-semibold capitalize transition-colors ${
-            view === v ? 'bg-navy-800 text-white' : 'text-navy-700 hover:bg-navy-50'
-          }`}
-        >
-          {v}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 

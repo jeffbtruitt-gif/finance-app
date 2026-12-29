@@ -18,7 +18,7 @@ import {
   ordinal,
 } from '@/features/liquidity/liquidityModel';
 import { useLiquidity, type KindFilter } from '@/features/liquidity/useLiquidity';
-import { LiquidityCalendar, LiquidityViewToggle, useLiquidityView } from '@/features/liquidity/LiquidityCalendar';
+import { LiquidityCalendar } from '@/features/liquidity/LiquidityCalendar';
 
 /**
  * Liquidity report — monthly vintage view.
@@ -40,7 +40,6 @@ export function LiquidityReportPage() {
     dayTxns, dayIncludedTotal, dayExcludedCount, upcoming, seriesByKey,
     toggleExcluded, loading, err, schemeId,
   } = useLiquidity();
-  const [view, setView] = useLiquidityView();
   const [showPatterns, setShowPatterns] = useState(true);
   const [openSeries, setOpenSeries] = useState<string | null>(null);
   const [detailTxnId, setDetailTxnId] = useState<string | null>(null);
@@ -213,24 +212,27 @@ export function LiquidityReportPage() {
 
           <Card padded={false}>
             <Card.Header
-              title={view === 'calendar' ? `Liquidity calendar — ${formatPeriod(projMonth)}` : 'Monthly vintage — cash in vs. cash out by day'}
+              title="Monthly vintage — cash in vs. cash out by day"
               subtitle={`Navy = recurring bills at their expected amount on their usual day. Gold = other spend, a ${WINDOW_MONTHS}-month day-of-month average where the last ${RECENT_MONTHS} months count ${RECENT_WEIGHT}×. Click a day to drill in.`}
-              action={<LiquidityViewToggle view={view} onChange={setView} />}
             />
-            {view === 'calendar' ? (
-              <LiquidityCalendar
-                model={model}
-                monthView={monthView}
-                projMonth={projMonth}
-                projDim={projDim}
-                today={today}
-                hideIncomeAssets={hideIncomeAssets}
-                selectedDay={selectedDay}
-                setSelectedDay={setSelectedDay}
-              />
-            ) : (
-              <div className="px-3 pb-3 pt-2">{chartOptions && <HChart options={chartOptions} />}</div>
-            )}
+            <div className="px-3 pb-3 pt-2">{chartOptions && <HChart options={chartOptions} />}</div>
+          </Card>
+
+          <Card padded={false} className="overflow-hidden">
+            <Card.Header
+              title={`Liquidity calendar — ${formatPeriod(projMonth)}`}
+              subtitle="The same numbers laid out by date. Click a day to drill in."
+            />
+            <LiquidityCalendar
+              model={model}
+              monthView={monthView}
+              projMonth={projMonth}
+              projDim={projDim}
+              today={today}
+              hideIncomeAssets={hideIncomeAssets}
+              selectedDay={selectedDay}
+              setSelectedDay={setSelectedDay}
+            />
           </Card>
 
           {selectedDay != null && (

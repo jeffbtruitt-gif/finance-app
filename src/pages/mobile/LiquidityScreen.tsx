@@ -13,7 +13,7 @@ import {
   ordinal,
 } from '@/features/liquidity/liquidityModel';
 import { LIQUIDITY_COLORS, useLiquidity, type KindFilter } from '@/features/liquidity/useLiquidity';
-import { LiquidityCalendar, LiquidityViewToggle, useLiquidityView } from '@/features/liquidity/LiquidityCalendar';
+import { LiquidityCalendar } from '@/features/liquidity/LiquidityCalendar';
 
 /**
  * Mobile Liquidity tab — same data and logic as /reports/liquidity
@@ -129,7 +129,6 @@ export function LiquidityScreen() {
     toggleExcluded, loading, err,
   } = L;
 
-  const [view, setView] = useLiquidityView();
   const [showBalances, setShowBalances] = useState(false);
   const [showBills, setShowBills] = useState(true);
   const [openSeries, setOpenSeries] = useState<string | null>(null);
@@ -239,23 +238,23 @@ export function LiquidityScreen() {
             <Section
               title="Cash in vs. out by day"
               subtitle={`${cashView ? accountLabel : 'All accounts'} · ${windowLabel}, last ${RECENT_MONTHS} months ${RECENT_WEIGHT}×. Tap a day.`}
-              action={<LiquidityViewToggle view={view} onChange={setView} />}
             >
-              {view === 'calendar' ? (
-                <LiquidityCalendar
-                  compact
-                  model={model}
-                  monthView={monthView}
-                  projMonth={projMonth}
-                  projDim={projDim}
-                  today={today}
-                  hideIncomeAssets={hideIncomeAssets}
-                  selectedDay={selectedDay}
-                  setSelectedDay={setSelectedDay}
-                />
-              ) : (
-                <div style={{ padding: '0 4px 8px' }}>{chartOptions && <HChart options={chartOptions} />}</div>
-              )}
+              <div style={{ padding: '0 4px 8px' }}>{chartOptions && <HChart options={chartOptions} />}</div>
+            </Section>
+
+            {/* Calendar */}
+            <Section title={`Calendar · ${projShort}`} subtitle="Same numbers by date. Tap a day.">
+              <LiquidityCalendar
+                compact
+                model={model}
+                monthView={monthView}
+                projMonth={projMonth}
+                projDim={projDim}
+                today={today}
+                hideIncomeAssets={hideIncomeAssets}
+                selectedDay={selectedDay}
+                setSelectedDay={setSelectedDay}
+              />
             </Section>
 
             {/* Day drill-down */}
