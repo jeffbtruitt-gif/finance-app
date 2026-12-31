@@ -410,12 +410,31 @@ export function BudgetEditorPage() {
               <h1 className="text-[26px] font-extrabold tracking-tight text-navy-800">
                 Budget
               </h1>
-              <span className="rounded-full bg-navy-100 px-2.5 py-1 text-xs font-bold tracking-wide text-navy-700">
-                FY {year}
-              </span>
+              {/* Year switcher */}
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={`Go to FY ${year - 1} budget`}
+                  onClick={() => navigate(`/budget/${year - 1}`)}
+                >
+                  ← {year - 1}
+                </Button>
+                <span className="rounded-full bg-navy-100 px-2.5 py-1 text-xs font-bold tracking-wide text-navy-700">
+                  FY {year}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={`Go to FY ${year + 1} budget`}
+                  onClick={() => navigate(`/budget/${year + 1}`)}
+                >
+                  {year + 1} →
+                </Button>
+              </div>
             </div>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-gray-500">
-              Plan how much you&apos;ll spend by category this year. Tab across months; Enter moves down a
+              Plan how much you&apos;ll spend by category in {year}. Tab across months; Enter moves down a
               row. Enter January first while Feb–Dec are empty to copy across all twelve months, or use{' '}
               <strong className="font-semibold text-navy-700">Avg</strong> on a row to pull a trailing average.
             </p>
@@ -753,7 +772,7 @@ export function BudgetEditorPage() {
         </Card>
       )}
 
-      {/* Year nav */}
+      {/* Display options + related pages */}
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <details className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm shadow-xs">
           <summary className="cursor-pointer font-semibold text-navy-700">Display options</summary>
@@ -798,12 +817,6 @@ export function BudgetEditorPage() {
           </div>
         </details>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" onClick={() => navigate(`/budget/${year - 1}`)}>
-            ← FY {year - 1}
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => navigate(`/budget/${year + 1}`)}>
-            FY {year + 1} →
-          </Button>
           <Link
             to={`/budget/${year}/revise`}
             className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-semibold text-navy-700 hover:bg-navy-50"
