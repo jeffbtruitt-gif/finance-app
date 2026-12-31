@@ -274,6 +274,8 @@ export type Database = {
           equity_group: string | null;
           value_source_url: string | null;
           track_monthly_updates: boolean;
+          auto_value_enabled: boolean;
+          auto_value_config: Record<string, unknown> | null;
           created_at: string;
         };
         Insert: {
@@ -286,6 +288,8 @@ export type Database = {
           equity_group?: string | null;
           value_source_url?: string | null;
           track_monthly_updates?: boolean;
+          auto_value_enabled?: boolean;
+          auto_value_config?: Record<string, unknown> | null;
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['tf_balance_sheet_items']['Row']>;

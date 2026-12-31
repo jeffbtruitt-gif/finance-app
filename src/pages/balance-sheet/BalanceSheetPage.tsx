@@ -163,6 +163,10 @@ export function BalanceSheetPage() {
               await updateBalanceSheetItem({ id, patch: { track_monthly_updates: on } });
               invalidate();
             }}
+            onToggleAutoValue={async (id, on) => {
+              await updateBalanceSheetItem({ id, patch: { auto_value_enabled: on } });
+              invalidate();
+            }}
           />
         </div>
         </>
@@ -346,6 +350,7 @@ function ItemSection({
                       <span className="inline-block h-2 w-2 shrink-0" aria-hidden />
                     )}
                     {it.name}
+                    {it.is_active && it.auto_value_enabled && <Badge tone="info">Auto</Badge>}
                   </span>
                 </td>
                 <td className="px-3 py-1.5 text-sm text-gray-500">{it.equity_group || '—'}</td>
@@ -433,10 +438,11 @@ interface ValueEditorProps {
   }) => Promise<void>;
   onDelete: (args: { item_id: string; as_of_month: string }) => Promise<void>;
   onToggleTracking?: (itemId: string, on: boolean) => Promise<void>;
+  onToggleAutoValue?: (itemId: string, on: boolean) => Promise<void>;
 }
 
 function ValueEditorPanel(props: ValueEditorProps) {
-  const { item, values, effectiveValue, targetIso, onSave, onDelete, onToggleTracking } = props;
+  const { item, values, effectiveValue, targetIso, onSave, onDelete, onToggleTracking, onToggleAutoValue } = props;
   const { hideIncomeAssets } = usePrivacyMode();
   const $ = (n: number) => maskUsd(hideIncomeAssets, n, true);
 
@@ -479,6 +485,17 @@ function ValueEditorPanel(props: ValueEditorProps) {
             {!item.track_monthly_updates && (
               <span className="text-gray-400">— off (e.g. paid off)</span>
             )}
+          </label>
+        )}
+        {onToggleAutoValue && item.auto_value_available && (
+          <label className="mt-1 flex items-center gap-2 text-caption text-gray-600">
+            <input
+              type="checkbox"
+              checked={item.auto_value_enabled}
+              onChange={(e) => void onToggleAutoValue(item.id, e.target.checked)}
+            />
+            Auto-fill value on the 1st
+            <span className="text-gray-400">— won't replace a value you've entered</span>
           </label>
         )}
         <div className="mt-1 text-caption text-gray-500">

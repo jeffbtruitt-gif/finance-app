@@ -99,6 +99,10 @@ export interface BsItem {
   value_source_url: string | null;
   /** Show the "not updated this month" indicator (off for e.g. a paid-off loan). */
   track_monthly_updates: boolean;
+  /** A scheduled task fills this item's value each month (vehicles). */
+  auto_value_enabled: boolean;
+  /** True when the item has the lookup details auto-fill needs. */
+  auto_value_available: boolean;
 }
 
 export interface NetWorthAtMonth {

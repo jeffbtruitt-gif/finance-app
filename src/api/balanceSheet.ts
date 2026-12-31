@@ -23,7 +23,7 @@ export async function fetchBalanceSheetItems(
 ): Promise<BsItem[]> {
   const { data, error } = await supabase
     .from('tf_balance_sheet_items')
-    .select('id, name, type, sort_order, equity_group, is_active, value_source_url, track_monthly_updates')
+    .select('id, name, type, sort_order, equity_group, is_active, value_source_url, track_monthly_updates, auto_value_enabled, auto_value_config')
     .eq('household_id', household_id)
     .order('type', { ascending: true })   // assets first, then liabilities
     .order('sort_order', { ascending: true });
@@ -37,6 +37,8 @@ export async function fetchBalanceSheetItems(
     is_active: r.is_active,
     value_source_url: r.value_source_url ?? null,
     track_monthly_updates: r.track_monthly_updates ?? true,
+    auto_value_enabled: r.auto_value_enabled ?? false,
+    auto_value_available: r.auto_value_config != null,
   }));
 }
 
@@ -57,7 +59,7 @@ export async function createBalanceSheetItem(args: {
       sort_order: args.sort_order ?? 0,
       is_active: true,
     })
-    .select('id, name, type, sort_order, equity_group, is_active, value_source_url, track_monthly_updates')
+    .select('id, name, type, sort_order, equity_group, is_active, value_source_url, track_monthly_updates, auto_value_enabled, auto_value_config')
     .single();
   if (error) throw error;
   return {
@@ -69,6 +71,8 @@ export async function createBalanceSheetItem(args: {
     is_active: data.is_active,
     value_source_url: data.value_source_url ?? null,
     track_monthly_updates: data.track_monthly_updates ?? true,
+    auto_value_enabled: data.auto_value_enabled ?? false,
+    auto_value_available: data.auto_value_config != null,
   };
 }
 
@@ -82,6 +86,7 @@ export async function updateBalanceSheetItem(args: {
     is_active: boolean;
     value_source_url: string | null;
     track_monthly_updates: boolean;
+    auto_value_enabled: boolean;
   }>;
 }): Promise<void> {
   const { error } = await supabase
