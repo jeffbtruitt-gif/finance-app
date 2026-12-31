@@ -134,6 +134,10 @@ export function getPageMeta(pathname: string, period?: Period): PageMeta {
         },
       },
       {
+        pattern: '/reports/balance-sheet/:itemId',
+        meta: { title: 'Account detail', description: 'Value history and details for one account.' },
+      },
+      {
         pattern: '/bills',
         meta: { title: 'Bills', description: 'Monthly recurring bills and payment websites.' },
       },

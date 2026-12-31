@@ -39,6 +39,7 @@ export async function fetchBalanceSheetItems(
     track_monthly_updates: r.track_monthly_updates ?? true,
     auto_value_enabled: r.auto_value_enabled ?? false,
     auto_value_available: r.auto_value_config != null,
+    upkeep_asset_id: ((r.auto_value_config as { upkeep_asset_id?: string } | null)?.upkeep_asset_id) ?? null,
   }));
 }
 
@@ -73,6 +74,7 @@ export async function createBalanceSheetItem(args: {
     track_monthly_updates: data.track_monthly_updates ?? true,
     auto_value_enabled: data.auto_value_enabled ?? false,
     auto_value_available: data.auto_value_config != null,
+    upkeep_asset_id: ((data.auto_value_config as { upkeep_asset_id?: string } | null)?.upkeep_asset_id) ?? null,
   };
 }
 

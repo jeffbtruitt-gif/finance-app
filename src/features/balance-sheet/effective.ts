@@ -103,6 +103,8 @@ export interface BsItem {
   auto_value_enabled: boolean;
   /** True when the item has the lookup details auto-fill needs. */
   auto_value_available: boolean;
+  /** Matching record in the Upkeep app, when linked. */
+  upkeep_asset_id: string | null;
 }
 
 export interface NetWorthAtMonth {

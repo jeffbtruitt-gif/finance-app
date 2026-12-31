@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useHousehold } from '@/api/household';
 import { fetchBalanceSheetItems, fetchBalanceSheetValues } from '@/api/balanceSheet';
 import { BalanceSheetChangeBars } from '@/features/balance-sheet/BalanceSheetChangeBars';
@@ -50,6 +50,7 @@ function deltaClassForNet(delta: number): string {
 
 export function BalanceSheetReportPage() {
   const household = useHousehold();
+  const navigate = useNavigate();
   const { period } = useAppPeriod();
   const [tab, setTab] = useState<ReportTab>('balance');
   const [horizon, setHorizon] = useState<BsChangeHorizon>('1mo');
@@ -182,7 +183,7 @@ export function BalanceSheetReportPage() {
         <Link to="/balance-sheet" className="text-navy-700 underline hover:text-navy-900">
           edit on Balance Sheet
         </Link>
-        ).
+        ). Click any account for its details and history.
       </p>
 
       {!loading && !firstError && hasItems && (
@@ -261,8 +262,8 @@ export function BalanceSheetReportPage() {
                     </thead>
                     <tbody>
                       {report.assets.map((row) => (
-                        <tr key={row.id} className={RT.detailRow}>
-                          <td className={RT.cellLeft}>{row.name}</td>
+                        <tr key={row.id} className={`${RT.detailRow} cursor-pointer`} onClick={() => navigate(`/reports/balance-sheet/${row.id}`)}>
+                          <td className={RT.cellLeft}><ItemLink id={row.id} name={row.name} /></td>
                           <td className={`${RT.cellLeft} text-gray-500`}>{row.groupLabel}</td>
                           <td className={RT.cellRight}>
                             {row.value == null ? '—' : fmtUsd(row.value)}
@@ -295,8 +296,8 @@ export function BalanceSheetReportPage() {
                     </thead>
                     <tbody>
                       {report.liabilities.map((row) => (
-                        <tr key={row.id} className={RT.detailRow}>
-                          <td className={RT.cellLeft}>{row.name}</td>
+                        <tr key={row.id} className={`${RT.detailRow} cursor-pointer`} onClick={() => navigate(`/reports/balance-sheet/${row.id}`)}>
+                          <td className={RT.cellLeft}><ItemLink id={row.id} name={row.name} /></td>
                           <td className={`${RT.cellLeft} text-gray-500`}>{row.groupLabel}</td>
                           <td className={RT.cellRight}>
                             {row.value == null ? '—' : fmtUsd(row.value)}
@@ -480,8 +481,8 @@ export function BalanceSheetReportPage() {
                           </thead>
                           <tbody>
                             {assetRows.map((row) => (
-                              <tr key={row.id} className={RT.detailRow}>
-                                <td className={RT.cellLeft}>{row.name}</td>
+                              <tr key={row.id} className={`${RT.detailRow} cursor-pointer`} onClick={() => navigate(`/reports/balance-sheet/${row.id}`)}>
+                                <td className={RT.cellLeft}><ItemLink id={row.id} name={row.name} /></td>
                                 <td className={`${RT.cellLeft} text-gray-500`}>{row.groupLabel}</td>
                                 <td className={RT.cellRight}>
                                   {row.baseline == null ? '—' : fmtUsd(row.baseline)}
@@ -540,8 +541,8 @@ export function BalanceSheetReportPage() {
                           </thead>
                           <tbody>
                             {liabilityRows.map((row) => (
-                              <tr key={row.id} className={RT.detailRow}>
-                                <td className={RT.cellLeft}>{row.name}</td>
+                              <tr key={row.id} className={`${RT.detailRow} cursor-pointer`} onClick={() => navigate(`/reports/balance-sheet/${row.id}`)}>
+                                <td className={RT.cellLeft}><ItemLink id={row.id} name={row.name} /></td>
                                 <td className={`${RT.cellLeft} text-gray-500`}>{row.groupLabel}</td>
                                 <td className={RT.cellRight}>
                                   {row.baseline == null ? '—' : fmtUsd(row.baseline)}
@@ -635,6 +636,18 @@ export function BalanceSheetReportPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function ItemLink({ id, name }: { id: string; name: string }) {
+  return (
+    <Link
+      to={`/reports/balance-sheet/${id}`}
+      onClick={(e) => e.stopPropagation()}
+      className="font-medium text-navy-700 hover:text-navy-900 hover:underline"
+    >
+      {name}
+    </Link>
   );
 }
 

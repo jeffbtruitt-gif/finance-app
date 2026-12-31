@@ -16,6 +16,7 @@ import { YtdReportPage } from './pages/reports/YtdReportPage';
 import { AveragesReportPage } from './pages/reports/AveragesReportPage';
 import { LiquidityReportPage } from './pages/reports/LiquidityReportPage';
 import { BalanceSheetReportPage } from './pages/reports/BalanceSheetReportPage';
+import { BalanceSheetItemPage } from './pages/reports/BalanceSheetItemPage';
 import { SingleDetailReportPage } from './pages/reports/SingleDetailReportPage';
 import { BudgetReportTransactionsPage } from './pages/reports/BudgetReportTransactionsPage';
 import { BudgetReportMatrixPage } from './pages/reports/BudgetReportMatrixPage';
@@ -98,6 +99,7 @@ export default function App() {
                   <Route path="/reports/averages" element={<AveragesReportPage />} />
                   <Route path="/reports/liquidity" element={<LiquidityReportPage />} />
                   <Route path="/reports/balance-sheet" element={<BalanceSheetReportPage />} />
+                  <Route path="/reports/balance-sheet/:itemId" element={<BalanceSheetItemPage />} />
                   <Route path="/retire" element={<RetirePage />} />
                   <Route path="/college" element={<CollegePage />} />
                   <Route path="/import" element={<ImportPage />} />
